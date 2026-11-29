@@ -2,9 +2,19 @@
 // Yeni sürüm: VERSION'ı artır, listenin başına bir kayıt ekle.
 // notify: true olan sürümler bildirimi açık telefonlara bir kez "Evre güncellendi" bildirimi olarak gider.
 
-export const VERSION = '0.5.0';
+export const VERSION = '0.6.0';
 
 export const CHANGES = [
+  {
+    v: '0.6.0',
+    notify: true,
+    title: 'Ana ekran ve kilit ekranı widget’ı',
+    items: [
+      'Ayarlar > Widget’tan betiği kopyalayıp ücretsiz Scriptable uygulamasına yapıştır.',
+      'Ana ekranda döngü günü, evre ve sonraki regl görünür. Kilit ekranı için küçük boyutları da var.',
+      'Widget verisi de uçtan uca şifreli.',
+    ],
+  },
   {
     v: '0.5.0',
     notify: true,

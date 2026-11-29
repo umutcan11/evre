@@ -3,6 +3,7 @@ import { db } from './db.js';
 import { VERSION, CHANGES, newer } from './changelog.js';
 import * as cloud from './cloud.js';
 import * as biz from './biz.js';
+import { API_BASE } from './config.js';
 import { DEFAULT_NOTIFY, pushSupported, isStandalone, serverReady, enablePush, updatePush, disablePush, markLogged, testPush } from './notify.js';
 
 // ---------- durum ----------
@@ -653,6 +654,7 @@ function viewSettings(r) {
       <div class="item"><label class="t" for="s-lut"><span>Luteal süre</span><span class="xs muted">${lut && lut.learned ? `Şu an ölçülen kişisel değer kullanılıyor: ${lut.days} gün.` : 'Varsayılan 13 gün. Akıntıyla iki döngü doğrulanınca kişisel değer otomatik kullanılır.'}</span></label><input type="number" id="s-lut" inputmode="numeric" min="9" max="17" data-setting="lutealLength" value="${st.lutealLength || DEFAULTS.lutealLength}"></div>
     </div></section>
     <section class="section"><h3>Partner paylaşımı</h3><div class="group"><div class="item"><span class="t"><span>Yakında</span><span class="xs muted">Kapalı başlayacak, sadece sen açıp kapatabileceksin. Veriler uçtan uca şifreli gidecek.</span></span></div></div></section>
+    ${widgetSettingsHtml()}
     <section class="section"><h3>Bulut yedeği</h3><div class="group">${cloudSettingsHtml(st)}</div></section>
     <section class="section"><h3>Verim</h3><div class="group">
       <div class="item"><span class="t"><span>Yedek</span><span class="xs muted">Tüm kayıtların bu telefonda. Telefon değiştirmeden önce yedek al.</span></span>
@@ -708,6 +710,12 @@ function sheetHtml(s) {
     }
     parts.push('<button class="btn link" data-act="close">Kapat</button>');
     return parts.join('');
+  }
+  if (s.type === 'widget-text') {
+    return `${grab}<h2 id="sheet-title">Widget betiği</h2>
+      <p class="small muted">Otomatik kopyalanamadı. Metne dokunup tümünü seç, kopyala ve Scriptable’a yapıştır.</p>
+      <textarea readonly rows="10" style="width:100%;border-radius:14px;border:1px solid var(--cizgi);background:var(--yuzey);padding:10px;font-size:11px;font-family:ui-monospace,monospace" onfocus="this.select()">${esc(s.text)}</textarea>
+      <button class="btn primary big" data-act="close">Tamam</button>`;
   }
   if (s.type === 'join') {
     const has = state.periods.length || state.days.length;
@@ -867,10 +875,10 @@ async function refreshBiz(force) {
 }
 
 // Partnerin göreceği özet: sadece seçilen bilgiler, tarih olarak (gün farkını partnerin telefonu hesaplar)
-function shareSummary(r) {
-  const s = state.settings.share;
-  const picks = { ...DEFAULT_PICKS, ...(s.picks || {}) };
-  const out = { v: 1, name: s.myName || '', picks };
+function shareSummary(r, all) {
+  const s = state.settings.share || {};
+  const picks = all ? { tahmin: true, evre: true, dogurgan: true, gunluk: true } : { ...DEFAULT_PICKS, ...(s.picks || {}) };
+  const out = { v: 1, name: all ? '' : s.myName || '', picks };
   if (r.state !== 'tamam') return out;
   const c = r.current;
   const iso = fromDayNum;
@@ -897,6 +905,55 @@ async function maybePublish(r) {
   } catch (e) {
     await saveSettings({ share: { ...state.settings.share, err: e.message || 'Paylaşım güncellenemedi.' } });
   } finally { state.publishBusy = false; }
+}
+
+// Widget kanalı: sadece bu telefonun widget'ı okur, tüm bilgiler
+let widgetBusy = false;
+async function maybePublishWidget(r, force) {
+  const wd = state.settings.widget;
+  if (!wd || !serverReady() || widgetBusy) return;
+  const sum = shareSummary(r, true);
+  const h = await cloud.hashText(JSON.stringify(sum) + fromDayNum(todayNum()));
+  if (!force && h === wd.lastHash) return;
+  widgetBusy = true;
+  try {
+    await biz.publish(wd, { ...sum, at: Date.now() });
+    await saveSettings({ widget: { ...state.settings.widget, lastHash: h } });
+  } catch { /* sonra tekrar denenir */ } finally { widgetBusy = false; }
+}
+
+async function widgetScript() {
+  let cfg;
+  if (isPartner()) {
+    const p = state.settings.partner;
+    cfg = { api: API_BASE, id: p.id, key: p.key, token: p.token, name: (state.bizData && state.bizData.summary && state.bizData.summary.name) || '' };
+  } else {
+    if (!state.settings.widget) {
+      const ch = biz.newChannel();
+      await biz.openChannel(ch);
+      await saveSettings({ widget: { ...ch, lastHash: '' } });
+    }
+    await maybePublishWidget(runPrediction(), true);
+    const wd = state.settings.widget;
+    cfg = { api: API_BASE, id: wd.id, key: wd.key, token: wd.ownerToken, name: '' };
+  }
+  const [tpl, seal] = await Promise.all([fetch('./widget-template.js').then((r) => r.text()), fetch('./seal.js').then((r) => r.text())]);
+  return tpl.replace('/*CFG*/{}', JSON.stringify(cfg)).replace('/*SEAL*/', seal.replace(/^export /gm, ''));
+}
+
+function widgetSettingsHtml() {
+  if (!serverReady()) return '';
+  return `<section class="section"><h3>Widget</h3><div class="group" style="padding:16px 18px;display:flex;flex-direction:column;gap:12px">
+    <p class="small muted">iPhone web uygulamalarına widget izni vermiyor. Ücretsiz <b>Scriptable</b> uygulamasıyla ana ekrana ve kilit ekranına Evre widget'ı koyabilirsin.</p>
+    <ol class="small" style="margin:0;padding-left:20px;line-height:1.6">
+      <li>App Store’dan Scriptable’ı indir.</li>
+      <li>Aşağıdaki düğmeyle betiği kopyala.</li>
+      <li>Scriptable’da + ile yeni betik aç, yapıştır, adını “Evre” koy.</li>
+      <li>Ana ekrana ya da kilit ekranına Scriptable widget’ı ekle, düzenleyip Script olarak Evre’yi seç.</li>
+    </ol>
+    <button class="btn primary" data-act="widget-copy">Widget betiğini kopyala</button>
+    <span class="xs muted">Betikte senin şifre anahtarın var, kimseyle paylaşma. Widget parametresine “sade” yazarsan sadece döngü günü görünür.</span>
+  </div></section>`;
 }
 
 // Bildirimler açıksa, karşı taraf not yazınca bu telefona haber gelsin
@@ -1047,6 +1104,7 @@ function viewPartnerSettings() {
     <section class="section"><h3>Bildirimler</h3><div class="group">${notifyBody}</div></section>
     <section class="section"><h3>Görünüm</h3><div class="group"><div class="item"><span class="t"><span>Tema</span></span>
       <div class="seg">${[['sistem', 'Sistem'], ['acik', 'Açık'], ['koyu', 'Koyu']].map(([v, t]) => `<button data-act="theme" data-v="${v}" aria-pressed="${(state.settings.theme || 'sistem') === v}">${t}</button>`).join('')}</div></div></div></section>
+    ${widgetSettingsHtml()}
     <section class="section"><h3>Partner modu</h3><div class="group">
       <div class="item"><label class="t" for="pb-me"><span>Adın</span><span class="xs muted">Notlarında görünür.</span></label><input id="pb-me" class="text-in" data-pset="myName" value="${esc(p.myName || '')}" maxlength="24"></div>
       <div class="item"><span class="t"><span>Bağlantıyı kaldır</span><span class="xs muted">Bu telefon artık paylaşımı görmez.</span></span><button class="btn danger" data-act="biz-leave">Kaldır</button></div>
@@ -1085,6 +1143,7 @@ function render() {
   if (rt === 'biz') markNotesSeen();
   if (isPartner() || isSharing()) { if (rt === 'biz' || rt === '') refreshBiz(); }
   if (isSharing()) maybePublish(r);
+  if (!isPartner() && state.settings.widget) maybePublishWidget(r);
   ensureLinks();
   const strip = document.getElementById('strip');
   const t = strip && strip.querySelector('.wd.today');
@@ -1263,6 +1322,21 @@ async function onAct(el, ev) {
     case 'notify-test': testPush(notifyCfg()).then(() => toast('Gönderildi.')).catch(() => toast('Sunucuya ulaşılamadı.')); break;
     case 'badge': await saveSettings({ badge: el.dataset.v }); render(); break;
     case 'theme': await saveSettings({ theme: el.dataset.v }); render(); break;
+    case 'widget-copy': {
+      // Kopyalama dokunuşun hemen ardından başlamalı (iOS). Betik hazırlanırken pano isteği bekler.
+      const p = widgetScript();
+      try {
+        if (window.ClipboardItem && navigator.clipboard && navigator.clipboard.write) {
+          await navigator.clipboard.write([new ClipboardItem({ 'text/plain': p.then((t) => new Blob([t], { type: 'text/plain' })) })]);
+        } else {
+          await navigator.clipboard.writeText(await p);
+        }
+        toast('Betik kopyalandı. Scriptable’a yapıştır.');
+      } catch {
+        try { openSheet({ type: 'widget-text', text: await p }); } catch (e) { toast(e.message || 'Betik hazırlanamadı.'); }
+      }
+      break;
+    }
     case 'biz-open': {
       const me = document.getElementById('b-me')?.value.trim() || '';
       const pn = document.getElementById('b-p')?.value.trim() || '';

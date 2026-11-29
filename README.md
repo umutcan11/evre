@@ -12,6 +12,11 @@ Döngü takibi. Veriler sadece telefonda (IndexedDB) durur, hiçbir sunucuya git
 | `styles.css` | Tasarımdaki renkler ve bileşenler |
 | `sw.js` | İnternetsiz açılma, bildirim metni ve simge rozeti |
 | `notify.js`, `config.js` | Bildirim aboneliği ve sunucu adresi |
+| `changelog.js` | Sürüm notları: uygulama içi Yenilikler ve güncelleme bildirimi |
+| `cloud.js` | Şifreli bulut yedeği (PBKDF2 + AES-GCM) |
+| `seal.js` | ChaCha20-Poly1305, saf JS (uygulama ve widget ortak) |
+| `biz.js` | Partner paylaşımı ve notlar |
+| `widget-template.js` | Scriptable widget betiği şablonu |
 | `worker/` | Bildirim sunucusu (Cloudflare Worker, cron, Web Push) |
 | `test/core.test.mjs` | Tahmin motoru testleri |
 
