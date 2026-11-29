@@ -7,7 +7,7 @@ compatibility_date = "2026-11-01"
 [triggers]
 crons = ["*/5 * * * *"]
 
-# Cloudflare panelinde "evre-bildirim" adlı bir KV oluşturup kimliğini buraya yaz
+# Cloudflare panelindeki "evre-bildirim" KV deposu
 [[kv_namespaces]]
 binding = "EVRE_KV"
-id = "KV_KIMLIGI_BURAYA"
+id = "581589062ca6425b922cf80b60dc394c"
