@@ -4,10 +4,10 @@
 //    Ne yazılacağına burada, telefondaki veriye bakarak karar verilir.
 // Yeni sürüm yayınlarken VERSION'ı artır.
 
-const VERSION = 'evre-v0.2.3';
+const VERSION = 'evre-v0.2.4';
 const APP_FILES = [
   './', './index.html', './styles.css', './app.js', './core.js', './db.js', './notify.js', './config.js',
-  './manifest.webmanifest', './icons/icon.svg', './icons/evre-180.png', './icons/evre-192.png', './icons/evre-512.png',
+  './manifest.webmanifest', './icons/evre-180.png', './icons/evre-192.png', './icons/evre-512.png',
 ];
 const FONT_CACHE = 'evre-fonts';
 
