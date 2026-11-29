@@ -10,7 +10,7 @@
 import { generateVapid, sendPush } from './webpush.js';
 
 const SUBJECT = 'https://umutcan11.github.io/evre/';
-const ORIGINS = new Set(['https://umutcan11.github.io', 'https://evre-bm1.pages.dev', 'http://localhost:8765']);
+const ORIGINS = new Set(['https://umutcan11.github.io', 'http://localhost:8765', 'http://localhost:8766']);
 // Sadece bilinen push servislerine istek atılır (başka adreslere istek attırılamasın diye).
 const PUSH_HOSTS = [/(^|\.)push\.apple\.com$/, /^fcm\.googleapis\.com$/, /(^|\.)push\.services\.mozilla\.com$/, /\.notify\.windows\.com$/];
 const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
