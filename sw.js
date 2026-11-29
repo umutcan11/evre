@@ -4,7 +4,7 @@
 //    Ne yazılacağına burada, telefondaki veriye bakarak karar verilir.
 // Yeni sürüm yayınlarken VERSION'ı artır.
 
-const VERSION = 'evre-v0.2.0';
+const VERSION = 'evre-v0.2.1';
 const APP_FILES = [
   './', './index.html', './styles.css', './app.js', './core.js', './db.js', './notify.js', './config.js',
   './manifest.webmanifest', './icons/icon.svg', './icons/apple-touch-icon.png', './icons/icon-192.png', './icons/icon-512.png',

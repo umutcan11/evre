@@ -52,6 +52,8 @@ Yeni sürüm yayınlarken `sw.js` içindeki `VERSION` değerini artır, yoksa te
 
 ## Bildirim sunucusu
 
+Adres: https://evre-bildirim.utkun.workers.dev
+
 Sunucu sadece push aboneliğini, saat dilimini, hatırlatma saatlerini ve "bugün kayıt girildi mi" bilgisini tutar.
 Bildirim metnini telefondaki service worker yazar. Kurulum:
 
@@ -63,5 +65,4 @@ Testler: `cd worker && npm install && npm test`
 
 ## Sonraki adımlar
 
-1. Bildirim sunucusunu yayına al
-2. Partner paylaşımı (uçtan uca şifreli, kapalı başlar)
+1. Partner paylaşımı (uçtan uca şifreli, kapalı başlar)
