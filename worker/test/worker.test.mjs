@@ -151,3 +151,16 @@ test('yeni sürüm bir kez duyuruluyor', async () => {
   assert.equal(plain.v, VERSION);
   assert.equal(env.store.get('announced'), VERSION);
 });
+
+test('yedek: koy, al, sil', async () => {
+  const env = fakeEnv();
+  const k = 'a'.repeat(64);
+  assert.equal((await call(env, '/api/backup/get', { k })).status, 404);
+  assert.equal((await call(env, '/api/backup/put', { k, iv: 'AAAAAAAAAAAAAAAA', ct: 'c2lmcmVsaQ==' })).status, 200);
+  const g = await (await call(env, '/api/backup/get', { k })).json();
+  assert.equal(g.ct, 'c2lmcmVsaQ==');
+  assert.equal((await call(env, '/api/backup/put', { k: 'xyz', iv: 'a', ct: 'b' })).status, 400);
+  assert.equal((await call(env, '/api/backup/put', { k, iv: 'a', ct: 'x'.repeat(400001) })).status, 400);
+  assert.equal((await call(env, '/api/backup/delete', { k })).status, 200);
+  assert.equal((await call(env, '/api/backup/get', { k })).status, 404);
+});

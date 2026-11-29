@@ -1,6 +1,7 @@
 import { predict, analyzeCycles, toDayNum, fromDayNum, todayNum, median, DAY_MS, DEFAULTS, MUCUS_LABELS, BLEEDING_LABELS } from './core.js';
 import { db } from './db.js';
 import { VERSION, CHANGES, newer } from './changelog.js';
+import * as cloud from './cloud.js';
 import { DEFAULT_NOTIFY, pushSupported, isStandalone, serverReady, enablePush, updatePush, disablePush, markLogged, testPush } from './notify.js';
 
 // ---------- durum ----------
@@ -83,6 +84,47 @@ async function load() {
   state.days = days;
   state.dayIdx = new Map(days.map((d) => [d.date, d]));
   state.settings = settings;
+  if (settings.onboarded) scheduleBackup();
+}
+
+// ---------- şifreli bulut yedeği ----------
+
+let backupTimer = null;
+let backupBusy = false;
+function scheduleBackup(force) {
+  const c = state.settings.cloud;
+  if (!c || !c.on || !c.code || !serverReady()) return;
+  clearTimeout(backupTimer);
+  backupTimer = setTimeout(() => runBackup(force), force ? 0 : 2500);
+}
+async function runBackup(force) {
+  if (backupBusy) return;
+  backupBusy = true;
+  try {
+    const data = await db.exportAll();
+    delete data.exportedAt;
+    const text = JSON.stringify(data);
+    const h = await cloud.hashText(text);
+    const c = state.settings.cloud;
+    if (!force && h === c.lastHash) return;
+    const at = await cloud.upload(c.code, text);
+    await saveSettings({ cloud: { ...state.settings.cloud, lastAt: at || Date.now(), lastHash: h, err: '' } });
+    if (force) toast('Yedeklendi.');
+  } catch (e) {
+    await saveSettings({ cloud: { ...state.settings.cloud, err: e.message || 'Yedek alınamadı.' } });
+    if (force) toast(e.message || 'Yedek alınamadı.');
+  } finally {
+    backupBusy = false;
+    if (route() === 'ayarlar' && !state.sheet) render();
+  }
+}
+function ago(ms) {
+  if (!ms) return 'henüz yok';
+  const m = Math.round((Date.now() - ms) / 60000);
+  if (m < 1) return 'az önce';
+  if (m < 60) return `${m} dakika önce`;
+  if (m < 24 * 60) return `${Math.round(m / 60)} saat önce`;
+  return F.dmy.format(new Date(ms));
 }
 
 function applyTheme() {
@@ -440,7 +482,8 @@ function viewOnboarding() {
   const steps = {
     1: `<span class="hero-day" style="font-size:34px">Evre’ye hoş geldin</span>
         <span class="hero-phase">Döngünü ay evreleri gibi izler, sonraki reglini tahmin eder. Verilerin sadece bu telefonda durur. Hesap açman gerekmez.</span>
-        <div class="hero-actions" style="width:100%"><button class="btn moon" data-act="ob-next">Başla</button></div>`,
+        <div class="hero-actions" style="width:100%"><button class="btn moon" data-act="ob-next">Başla</button></div>
+        ${serverReady() ? '<button class="btn link" data-act="open-restore" style="color:#CFC8F2">Yedeğim var, geri yükle</button>' : ''}`,
     2: `<span class="hero-day" style="font-size:28px">Döngün genelde kaç gün sürer?</span>
         <span class="hero-phase">Bir reglin başladığı günden bir sonrakine kadar. Birkaç döngüden sonra Evre bunu kendisi hesaplar.</span>
         <div class="seg" role="group" aria-label="Döngü uzunluğu" style="justify-content:center;margin-top:10px">
@@ -556,6 +599,19 @@ function logListHtml(today) {
     <div class="hist">${rows.length ? rows.join('') : '<p class="small muted" style="padding:12px 0">Henüz günlük kayıt yok.</p>'}</div>${more}</section>`;
 }
 
+function cloudSettingsHtml(st) {
+  if (!serverReady()) return '<div class="item"><span class="t"><span>Sunucu kurulmadı</span></span></div>';
+  const c = st.cloud || {};
+  const sw = (on, act, label) => `<button class="switch" role="switch" aria-checked="${on}" data-act="${act}" aria-label="${label}"><span></span></button>`;
+  const rows = [`<div class="item"><span class="t"><span>Otomatik şifreli yedek</span><span class="xs muted">Kayıtların bu telefonda şifrelenip sunucuya gönderilir. Sunucu içeriği okuyamaz. Telefon değişse ya da uygulama silinse bile kodunla geri gelir.</span></span>${sw(!!c.on, c.on ? 'cloud-ask-off' : 'cloud-on', 'Otomatik şifreli yedek')}</div>`];
+  if (c.on && c.code) {
+    rows.push(`<div class="item"><span class="t"><span>Yedek kodun</span><span class="xs muted">Bunu bir yere kaydet. Kod olmadan yedek açılamaz.</span></span><button class="btn" data-act="cloud-show">Göster</button></div>`);
+    rows.push(`<div class="item"><span class="t"><span>Son yedek</span><span class="xs muted">${c.err ? `<span style="color:var(--kil)">${c.err}</span>` : ago(c.lastAt)}</span></span><button class="btn" data-act="cloud-now">Şimdi yedekle</button></div>`);
+  }
+  rows.push('<div class="item"><span class="t"><span>Koddan geri yükle</span><span class="xs muted">Başka bir telefondaki ya da silinen uygulamadaki yedeği getirir.</span></span><button class="btn" data-act="open-restore">Geri yükle</button></div>');
+  return rows.join('');
+}
+
 function viewSettings(r) {
   const st = state.settings;
   const n = notifyCfg();
@@ -591,6 +647,7 @@ function viewSettings(r) {
       <div class="item"><label class="t" for="s-lut"><span>Luteal süre</span><span class="xs muted">${lut && lut.learned ? `Şu an ölçülen kişisel değer kullanılıyor: ${lut.days} gün.` : 'Varsayılan 13 gün. Akıntıyla iki döngü doğrulanınca kişisel değer otomatik kullanılır.'}</span></label><input type="number" id="s-lut" inputmode="numeric" min="9" max="17" data-setting="lutealLength" value="${st.lutealLength || DEFAULTS.lutealLength}"></div>
     </div></section>
     <section class="section"><h3>Partner paylaşımı</h3><div class="group"><div class="item"><span class="t"><span>Yakında</span><span class="xs muted">Kapalı başlayacak, sadece sen açıp kapatabileceksin. Veriler uçtan uca şifreli gidecek.</span></span></div></div></section>
+    <section class="section"><h3>Bulut yedeği</h3><div class="group">${cloudSettingsHtml(st)}</div></section>
     <section class="section"><h3>Verim</h3><div class="group">
       <div class="item"><span class="t"><span>Yedek</span><span class="xs muted">Tüm kayıtların bu telefonda. Telefon değiştirmeden önce yedek al.</span></span>
         <div class="row"><button class="btn" data-act="export">İndir</button><label class="btn" style="cursor:pointer">Yükle<input type="file" accept="application/json,.json" data-act="import" class="visually-hidden"></label></div></div>
@@ -645,6 +702,27 @@ function sheetHtml(s) {
     }
     parts.push('<button class="btn link" data-act="close">Kapat</button>');
     return parts.join('');
+  }
+  if (s.type === 'cloud-code') {
+    const code = (state.settings.cloud || {}).code || '';
+    return `${grab}<h2 id="sheet-title">Yedek kodun</h2>
+      <p class="small muted">Bu kodu güvenli bir yere kaydet: Notlar, şifre yöneticisi ya da bir kâğıt. Yedeği açmanın tek yolu bu kod. Kaybolursa yedek açılamaz, ben de açamam.</p>
+      <div class="code" aria-label="Yedek kodu">${cloud.fmtCode(code)}</div>
+      <div class="row"><button class="btn" style="flex:1" data-act="cloud-copy">Kopyala</button><button class="btn primary" style="flex:1" data-act="close">Kaydettim</button></div>`;
+  }
+  if (s.type === 'restore') {
+    const has = state.periods.length || state.days.length;
+    return `${grab}<h2 id="sheet-title">Yedekten geri yükle</h2>
+      <label class="field">Yedek kodu<input id="restore-code" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="ABCD-EFGH-JKLM-NPQR" style="letter-spacing:.06em;text-transform:uppercase"></label>
+      ${has ? '<div class="notice warn small">Bu telefondaki kayıtların yedektekilerle değiştirilecek.</div>' : ''}
+      <button class="btn primary big" data-act="do-restore">Geri yükle</button>
+      <button class="btn link" data-act="close">Vazgeç</button>`;
+  }
+  if (s.type === 'cloud-off') {
+    return `${grab}<h2 id="sheet-title">Bulut yedeği kapatılsın mı?</h2>
+      <p class="small muted">Sunucudaki şifreli yedek silinir. Telefondaki kayıtların olduğu gibi kalır. Sonra tekrar açarsan yeni bir kod verilir.</p>
+      <button class="btn kil big" data-act="cloud-off">Kapat ve sunucudakini sil</button>
+      <button class="btn link" data-act="close">Vazgeç</button>`;
   }
   if (s.type === 'whatsnew') {
     const list = s.list || CHANGES.slice(0, 3);
@@ -919,6 +997,38 @@ async function onAct(el, ev) {
     case 'notify-test': testPush(notifyCfg()).then(() => toast('Gönderildi.')).catch(() => toast('Sunucuya ulaşılamadı.')); break;
     case 'badge': await saveSettings({ badge: el.dataset.v }); render(); break;
     case 'theme': await saveSettings({ theme: el.dataset.v }); render(); break;
+    case 'cloud-on': {
+      await saveSettings({ cloud: { on: true, code: cloud.newCode(), lastAt: 0, lastHash: '', err: '' } });
+      render(); openSheet({ type: 'cloud-code' }); scheduleBackup(true); break;
+    }
+    case 'cloud-show': openSheet({ type: 'cloud-code' }); break;
+    case 'cloud-copy': {
+      try { await navigator.clipboard.writeText(cloud.fmtCode(state.settings.cloud.code)); toast('Kod kopyalandı.'); } catch { toast('Kopyalanamadı, kodu elle yaz.'); }
+      break;
+    }
+    case 'cloud-now': scheduleBackup(true); toast('Yedekleniyor…'); break;
+    case 'cloud-ask-off': openSheet({ type: 'cloud-off' }); break;
+    case 'cloud-off': {
+      const c = state.settings.cloud || {};
+      try { if (c.code) await cloud.remove(c.code); } catch { /* sunucuya ulaşılamazsa yedek 400 gün sonra kendiliğinden silinir */ }
+      await saveSettings({ cloud: { on: false } }); closeSheet(); render(); toast('Bulut yedeği kapatıldı.'); break;
+    }
+    case 'open-restore': openSheet({ type: 'restore' }); break;
+    case 'do-restore': {
+      const code = cloud.normCode(document.getElementById('restore-code').value);
+      if (code.length !== 16) { toast('Kod 16 karakter olmalı.'); return; }
+      el.disabled = true; el.textContent = 'Getiriliyor…';
+      try {
+        const { text, at } = await cloud.download(code);
+        const n = await db.importAll(JSON.parse(text));
+        await load();
+        await saveSettings({ cloud: { on: true, code, lastAt: at, lastHash: '', err: '' }, seenVersion: VERSION, onboarded: true });
+        closeSheet(); location.hash = '#/'; render(); toast(`Yedek geri yüklendi: ${n} regl kaydı.`);
+      } catch (e) {
+        el.disabled = false; el.textContent = 'Geri yükle'; toast(e.message || 'Geri yüklenemedi.');
+      }
+      break;
+    }
     case 'whatsnew': openSheet({ type: 'whatsnew', list: CHANGES.slice(0, 3) }); break;
 
     case 'export': {
@@ -937,7 +1047,7 @@ async function onAct(el, ev) {
       if (n.enabled) await disablePush(n).catch(() => {});
       await db.wipe(); await load(); state.ob = 1; state.obCycle = null; closeSheet(); location.hash = '#/'; render(); break;
     }
-    case 'close': closeSheet(); break;
+    case 'close': closeSheet(); render(); break;
     case 'close-bg': if (ev.target === el) closeSheet(); break;
   }
 }

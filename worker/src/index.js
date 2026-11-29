@@ -19,6 +19,9 @@ const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const ID = /^[A-Za-z0-9_-]{8,64}$/;
 // Cron gecikse bile hatırlatma bu pencere içinde gönderilir (dakika).
 const WINDOW = 25;
+const HEX64 = /^[0-9a-f]{64}$/;
+const MAX_BACKUP = 400000; // base64 karakter, yaklaşık 300 KB
+const BACKUP_TTL = 400 * 24 * 3600; // kullanılmayan yedek 400 gün sonra silinir
 
 const json = (data, status = 200, origin) => new Response(JSON.stringify(data), {
   status,
@@ -169,6 +172,27 @@ export default {
         times,
       }));
       return json({ ok: true }, 200, origin);
+    }
+
+    // ---------- şifreli yedek: sunucu içeriği okuyamaz ----------
+    if (url.pathname.startsWith('/api/backup/')) {
+      if (!HEX64.test(body.k || '')) return json({ error: 'anahtar' }, 400, origin);
+      const bk = `bk:${body.k}`;
+      if (url.pathname === '/api/backup/put') {
+        if (typeof body.iv !== 'string' || body.iv.length > 24 || typeof body.ct !== 'string' || body.ct.length > MAX_BACKUP) return json({ error: 'boyut' }, 400, origin);
+        const at = Date.now();
+        await env.EVRE_KV.put(bk, JSON.stringify({ iv: body.iv, ct: body.ct, at }), { expirationTtl: BACKUP_TTL });
+        return json({ ok: true, at }, 200, origin);
+      }
+      if (url.pathname === '/api/backup/get') {
+        const v = await env.EVRE_KV.get(bk, 'json');
+        return v ? json(v, 200, origin) : json({ error: 'yok' }, 404, origin);
+      }
+      if (url.pathname === '/api/backup/delete') {
+        await env.EVRE_KV.delete(bk);
+        return json({ ok: true }, 200, origin);
+      }
+      return json({ error: 'bulunamadı' }, 404, origin);
     }
 
     const rec = await authed(env, body);

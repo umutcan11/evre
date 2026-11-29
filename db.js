@@ -75,7 +75,8 @@ export const db = {
   async exportAll() {
     const [periods, days, settings] = await Promise.all([this.periods(), this.days(), this.settings()]);
     // Bildirim kimlikleri cihaza özeldir, yedeğe girmez.
-    const { notify, ...rest } = settings;
+    // Bildirim kimlikleri ve yedek kodu cihaza özeldir, yedeğe girmez.
+    const { notify, cloud, ...rest } = settings;
     return { app: 'evre', version: 2, exportedAt: new Date().toISOString(), periods, days, settings: rest };
   },
 
@@ -107,7 +108,8 @@ export const db = {
     });
     const current = await this.settings();
     const incoming = data.settings && typeof data.settings === 'object' ? data.settings : {};
-    await this.saveSettings({ ...incoming, notify: current.notify, onboarded: true });
+    const { notify: _n, cloud: _c, ...clean } = incoming;
+    await this.saveSettings({ ...clean, notify: current.notify, cloud: current.cloud, onboarded: true });
     return periods.length;
   },
 

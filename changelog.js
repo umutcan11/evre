@@ -2,9 +2,19 @@
 // Yeni sürüm: VERSION'ı artır, listenin başına bir kayıt ekle.
 // notify: true olan sürümler bildirimi açık telefonlara bir kez "Evre güncellendi" bildirimi olarak gider.
 
-export const VERSION = '0.3.0';
+export const VERSION = '0.4.0';
 
 export const CHANGES = [
+  {
+    v: '0.4.0',
+    notify: true,
+    title: 'Şifreli bulut yedeği',
+    items: [
+      'Ayarlar > Bulut yedeği’nden açabilirsin. Kayıtların telefonda şifrelenip otomatik yedeklenir.',
+      'Sana verilen 16 haneli kodla başka bir telefonda ya da uygulamayı silip yeniden kurunca kayıtların geri gelir.',
+      'Sunucu yedeğin içeriğini okuyamaz. Kodu sadece sen bilirsin.',
+    ],
+  },
   {
     v: '0.3.0',
     notify: true,
