@@ -99,3 +99,58 @@ test('regl süresi bitiş kayıtlarından öğreniliyor', () => {
 test('boş veri', () => {
   assert.equal(predict([], D('2026-11-29')).state, 'bos');
 });
+
+// ---------- akıntı ----------
+import { findPeak, dayMap } from '../core.js';
+
+const logs = (startIso, scores) => scores.map((m, i) => (m === null ? null : { date: iso(D(startIso) + i), mucus: m })).filter(Boolean);
+
+test('doruk gün: yumurta akı sonrası 3 düşük gün doğrular', () => {
+  // 1 Kasım'dan itibaren: 0,0,1,2,3,3,1,0,0
+  const m = dayMap(logs('2026-11-01', [0, 0, 1, 2, 3, 3, 1, 0, 0]));
+  const p = findPeak(m, D('2026-11-01'), D('2026-11-09'));
+  assert.equal(iso(p.day), '2026-11-06');
+  assert.equal(p.confirmed, true);
+  const early = findPeak(m, D('2026-11-01'), D('2026-11-07'));
+  assert.equal(early.confirmed, false);
+});
+
+test('doruk gün: unutulan bir gün doğrulamayı engellemiyor', () => {
+  const m = dayMap(logs('2026-11-01', [3, null, 1, 0, 0]));
+  assert.equal(findPeak(m, D('2026-11-01'), D('2026-11-05')).confirmed, true);
+});
+
+test('doğrulanan doruk gün sonraki regli belirliyor', () => {
+  const periods = P('2026-09-01', '2026-09-29', '2026-10-27', '2026-11-24');
+  // Bu döngü 24 Kasım başladı. Doruk 10 Aralık (17. gün), sonra 3 kuru gün.
+  const days = logs('2026-12-06', [2, 2, 3, 3, 3, 1, 0, 0]);
+  const r = predict(periods, D('2026-12-13'), {}, days);
+  assert.equal(r.stats.ovulationSource, 'akinti');
+  assert.equal(r.peak.confirmed, true);
+  assert.equal(iso(r.current.ovulation), '2026-12-10');
+  assert.equal(iso(r.current.next), '2026-12-23'); // 10 Ara + 13
+  assert.equal(iso(r.current.fertileFrom), '2026-12-05'); // doruk - 5, ilk ıslak gün 6 Ara'dan önce
+  assert.equal(r.phase, 'luteal');
+});
+
+test('ölçülen luteal süre 2 döngüden sonra kişisel değer oluyor', () => {
+  const periods = P('2026-08-01', '2026-08-30', '2026-09-28', '2026-10-27');
+  // Her döngüde doruk, sonraki reglden 11 gün önce
+  const days = [
+    ...logs('2026-08-17', [3, 3, 3, 0, 0, 0]), // doruk 19 Ağu, sonraki regl 30 Ağu → 11
+    ...logs('2026-09-15', [3, 3, 3, 0, 0, 0]), // doruk 17 Eyl, sonraki regl 28 Eyl → 11
+  ];
+  const r = predict(periods, D('2026-10-28'), {}, days);
+  assert.equal(r.luteal.learned, true);
+  assert.equal(r.luteal.days, 11);
+  // Takvim tahmini: yumurtlama = sonraki regl - 11
+  assert.equal(r.current.next - r.current.ovulation, 11);
+});
+
+test('doğrulanmamış ıslak akıntı doğurgan sinyal veriyor', () => {
+  const periods = P('2026-10-01', '2026-10-29', '2026-11-26');
+  const r = predict(periods, D('2026-11-28'), {}, logs('2026-11-28', [3]));
+  assert.equal(r.fertileSign, true);
+  assert.equal(r.inFertile, true);
+  assert.equal(r.stats.ovulationSource, 'takvim');
+});

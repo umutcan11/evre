@@ -1,16 +1,10 @@
-import { predict, analyzeCycles, toDayNum, fromDayNum, todayNum, DAY_MS, DEFAULTS } from './core.js';
+import { predict, analyzeCycles, toDayNum, fromDayNum, todayNum, median, DAY_MS, DEFAULTS, MUCUS_LABELS, BLEEDING_LABELS } from './core.js';
 import { db } from './db.js';
+import { DEFAULT_NOTIFY, pushSupported, isStandalone, serverReady, enablePush, updatePush, disablePush, markLogged, testPush } from './notify.js';
 
 // ---------- durum ----------
 
-const state = {
-  periods: [],
-  settings: {},
-  calMonth: null, // { y, m } (m: 0-11)
-  sheet: null,
-  ob: 1,
-  obCycle: null,
-};
+const state = { periods: [], days: [], dayIdx: new Map(), settings: {}, calMonth: null, sheet: null, ob: 1, obCycle: null, lastSummary: '' };
 
 const app = document.getElementById('app');
 const nav = document.getElementById('nav');
@@ -24,6 +18,7 @@ const F = {
   dms: tr({ day: 'numeric', month: 'short' }),
   dmy: tr({ day: 'numeric', month: 'short', year: 'numeric' }),
   wd: tr({ weekday: 'long', day: 'numeric', month: 'long' }),
+  wds: tr({ weekday: 'short' }),
   my: tr({ month: 'long', year: 'numeric' }),
 };
 const d2 = (n) => new Date(n * DAY_MS);
@@ -43,27 +38,59 @@ function rel(n, today) {
   return k > 0 ? `${k} gün sonra` : `${-k} gün önce`;
 }
 
-const PHASE = { regl: 'Regl', folikuler: 'Foliküler evre', luteal: 'Luteal evre', gecikmis: 'Regl gecikti', gelecek: 'Kayıt gelecekte' };
-const CONF = { dusuk: 'Düşük güven', orta: 'Orta güven', yuksek: 'Yüksek güven' };
-const COLORS = { regl: '#B5432C', folikuler: '#C7C8EE', dogurgan: '#1F6F5C', luteal: '#8F92D8', gec: '#E9C4BA' };
+const PHASE = { regl: 'Regl dönemi', folikuler: 'Foliküler evre', luteal: 'Luteal evre', gecikmis: 'Regl gecikti', gelecek: 'Kayıt gelecekte' };
+const CONF = { dusuk: 'düşük güven', orta: 'orta güven', yuksek: 'yüksek güven' };
+const DOT = { regl: '#E0725A', folikuler: '#7E74C9', dogurgan: '#5CC5AE', luteal: '#A99CF0', gec: '#F0BE7A' };
 
 const coreSettings = () => ({
   cycleLength: Number(state.settings.cycleLength) || DEFAULTS.cycleLength,
   lutealLength: Number(state.settings.lutealLength) || DEFAULTS.lutealLength,
 });
+const notifyCfg = () => ({ ...DEFAULT_NOTIFY, ...(state.settings.notify || {}) });
+
+// ---------- ikonlar ----------
+
+const DROP = 'M12 3.2c3.4 4.4 6 7.9 6 10.8a6 6 0 0 1-12 0c0-2.9 2.6-6.4 6-10.8z';
+const svg = (inner, label) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" ${label ? `role="img" aria-label="${label}"` : 'aria-hidden="true"'}>${inner}</svg>`;
+const ICON = {
+  logo: (s = 30) => `<svg width="${s}" height="${s}" viewBox="0 0 72 72" aria-hidden="true"><circle cx="36" cy="36" r="27" fill="none" stroke="currentColor" stroke-width="7"></circle><path d="M36 9 A27 27 0 0 1 36 63 A15 27 0 0 0 36 9 Z" fill="#7E74C9"></path></svg>`,
+  mucus: [
+    svg('<circle cx="12" cy="12" r="7.5" stroke-dasharray="2.2 3"></circle>'),
+    svg('<path d="M7 12c0-3 2-5 5-5s5 2 5 5-2 5-5 5-5-2-5-5z"></path><circle cx="10" cy="11" r="1" fill="currentColor"></circle><circle cx="13.5" cy="13.5" r="1" fill="currentColor"></circle><circle cx="14" cy="10" r=".8" fill="currentColor"></circle>'),
+    svg(`<path d="${DROP}"></path><path d="M7.2 14.5c1.6 1 3.2 1 4.8 0s3.2-1 4.8 0" ></path><path d="M6.6 15.8a6 6 0 0 0 10.8 0" fill="currentColor" stroke="none" opacity=".35"></path>`),
+    svg('<path d="M8 3.5c2 2.6 3.4 4.6 3.4 6.3a3.4 3.4 0 0 1-6.8 0c0-1.7 1.4-3.7 3.4-6.3z" fill="currentColor" fill-opacity=".25"></path><path d="M8 13.2v2.6c0 2.6 2 3.7 4 3.7s4-1.1 4-3.7"></path><circle cx="16" cy="13.6" r="2.4" fill="currentColor" fill-opacity=".25"></circle>'),
+  ],
+  bleed: [
+    svg(`<path d="${DROP}"></path><path d="M5 5l14 14"></path>`),
+    svg('<circle cx="12" cy="13" r="2.2" fill="currentColor" stroke="none"></circle><circle cx="12" cy="13" r="6.5" stroke-dasharray="1.6 2.6"></circle>'),
+    svg(`<path d="${DROP}" fill="currentColor" fill-opacity=".85" stroke="none"></path>`),
+    svg('<path d="M8 5c2.4 3.1 4.2 5.6 4.2 7.6a4.2 4.2 0 0 1-8.4 0C3.8 10.6 5.6 8.1 8 5z" fill="currentColor" stroke="none"></path><path d="M16.5 7c2.2 2.9 3.8 5.2 3.8 7a3.8 3.8 0 0 1-7.6 0c0-1.8 1.6-4.1 3.8-7z" fill="currentColor" stroke="none" opacity=".75"></path>'),
+    svg('<path d="M6.5 4c2 2.6 3.4 4.6 3.4 6.2a3.4 3.4 0 0 1-6.8 0c0-1.6 1.4-3.6 3.4-6.2z" fill="currentColor" stroke="none"></path><path d="M17.5 4c2 2.6 3.4 4.6 3.4 6.2a3.4 3.4 0 0 1-6.8 0c0-1.6 1.4-3.6 3.4-6.2z" fill="currentColor" stroke="none"></path><path d="M12 11.5c2 2.6 3.4 4.6 3.4 6.2a3.4 3.4 0 0 1-6.8 0c0-1.6 1.4-3.6 3.4-6.2z" fill="currentColor" stroke="none" opacity=".75"></path>'),
+  ],
+  check: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"></path></svg>',
+  alert: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M12 7v6M12 17h.01"></path></svg>',
+  bugun: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="8"></circle><path d="M12 4a8 8 0 0 1 0 16a4 8 0 0 0 0-16z" fill="currentColor"></path></svg>',
+  takvim: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="4" y="5" width="16" height="15" rx="3"></rect><path d="M4 10h16M9 3v4M15 3v4"></path></svg>',
+  ayarlar: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"></path><circle cx="16" cy="7" r="2"></circle><circle cx="10" cy="17" r="2"></circle></svg>',
+};
 
 // ---------- veri ----------
 
 async function load() {
-  [state.periods, state.settings] = await Promise.all([db.periods(), db.settings()]);
+  const [periods, days, settings] = await Promise.all([db.periods(), db.days(), db.settings()]);
+  state.periods = periods;
+  state.days = days;
+  state.dayIdx = new Map(days.map((d) => [d.date, d]));
+  state.settings = settings;
 }
 
-async function addStart(iso) {
-  await db.savePeriod({ start: iso });
-  await load();
+async function saveSettings(patch) {
+  state.settings = { ...state.settings, ...patch };
+  await db.saveSettings(state.settings);
 }
 
 function toast(msg) {
+  document.querySelectorAll('.toast').forEach((t) => t.remove());
   const t = document.createElement('div');
   t.className = 'toast';
   t.setAttribute('role', 'status');
@@ -72,83 +99,109 @@ function toast(msg) {
   setTimeout(() => t.remove(), 2600);
 }
 
-// ---------- grafikler ----------
+const runPrediction = () => predict(state.periods, todayNum(), coreSettings(), state.days);
 
-function ringSvg(r) {
+// ---------- ay kadranı ----------
+
+// Döngü ay evresi gibi çizilir: regl yeni ay, yumurtlama dolunay.
+function moonPath(f, waxing, r) {
+  const rx = Math.max(0.01, Math.abs(1 - 2 * f)) * r;
+  const outer = waxing ? 1 : 0;
+  const term = waxing ? (f < 0.5 ? 0 : 1) : (f < 0.5 ? 1 : 0);
+  return `M 0 ${-r} A ${r} ${r} 0 0 ${outer} 0 ${r} A ${rx.toFixed(2)} ${r} 0 0 ${term} 0 ${-r} Z`;
+}
+
+function starsSvg() {
+  let seed = 7;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  let out = '';
+  for (let i = 0; i < 38; i++) {
+    out += `<circle cx="${(rnd() * 100).toFixed(1)}%" cy="${(rnd() * 100).toFixed(1)}%" r="${(0.4 + rnd() * 1.1).toFixed(2)}" fill="#fff" opacity="${(0.15 + rnd() * 0.5).toFixed(2)}"></circle>`;
+  }
+  return `<svg class="stars" aria-hidden="true">${out}</svg>`;
+}
+
+function phaseOfDay(d, r) {
   const c = r.current;
-  const L = r.cycleLength;
-  const T = Math.max(L, r.cycleDay);
-  const day = (n) => n - c.start + 1;
-  const pl = Math.min(r.periodLength, L);
-  const fF = Math.max(pl + 1, day(c.fertileFrom));
-  const fT = Math.min(L, day(c.fertileTo));
-  const segs = [
-    ['regl', 1, pl],
-    ['folikuler', pl + 1, fF - 1],
-    ['dogurgan', fF, fT],
-    ['luteal', Math.max(fT + 1, pl + 1), L],
-  ];
-  if (T > L) segs.push(['gec', L + 1, T]);
+  const fF = c.fertileFrom - c.start + 1;
+  const fT = c.fertileTo - c.start + 1;
+  if (d > r.cycleLength) return 'gec';
+  if (d <= r.periodLength) return 'regl';
+  if (d >= fF && d <= fT) return 'dogurgan';
+  return d < fF ? 'folikuler' : 'luteal';
+}
 
-  const R = 110;
-  const C = 2 * Math.PI * R;
-  const gap = 3;
-  const arcs = segs
-    .filter(([, a, b]) => a <= b)
-    .map(([k, a, b]) => {
-      const len = Math.max(1, ((b - a + 1) / T) * C - gap);
-      const off = -((a - 1) / T) * C;
-      return `<circle cx="130" cy="130" r="${R}" fill="none" stroke="${COLORS[k]}" stroke-width="18" stroke-dasharray="${len.toFixed(1)} ${C.toFixed(1)}" stroke-dashoffset="${off.toFixed(1)}" transform="rotate(-90 130 130)"></circle>`;
-    })
-    .join('');
-  const at = (dayCenter) => {
-    const a = (dayCenter / T) * 2 * Math.PI;
-    return [130 + R * Math.sin(a), 130 - R * Math.cos(a)].map((v) => v.toFixed(1));
-  };
-  const [ox, oy] = at(day(c.ovulation) - 0.5);
-  const [tx, ty] = at(Math.min(r.cycleDay, T) - 0.5);
-  const label = `${T} günlük döngünün ${r.cycleDay}. günü`;
-  return `<svg width="260" height="260" viewBox="0 0 260 260" role="img" aria-label="${label}">
-    <circle cx="130" cy="130" r="${R}" fill="none" stroke="#ECECE7" stroke-width="18"></circle>
-    ${arcs}
-    <circle cx="${ox}" cy="${oy}" r="8" fill="#fff" stroke="${COLORS.dogurgan}" stroke-width="3"></circle>
-    <circle cx="${tx}" cy="${ty}" r="14" fill="#fff" stroke="#18181B" stroke-width="4"></circle>
+function dialSvg(r) {
+  const S = 300, C = S / 2, R = 128, moonR = 60;
+  if (!r || r.state !== 'tamam') {
+    return `<svg viewBox="0 0 ${S} ${S}" aria-hidden="true">
+      <circle cx="${C}" cy="${C}" r="${R}" fill="none" stroke="rgba(255,255,255,.14)" stroke-width="1.5" stroke-dasharray="2 7"></circle>
+      <circle cx="${C}" cy="${C}" r="${moonR}" fill="rgba(255,255,255,.07)"></circle></svg>`;
+  }
+  const T = Math.max(r.cycleLength, r.cycleDay);
+  const ovD = Math.min(T - 1, Math.max(2, r.current.ovulation - r.current.start + 1));
+  const day = Math.min(r.cycleDay, T);
+  const theta = day <= ovD ? Math.PI * (day - 0.5) / ovD : Math.PI + Math.PI * (day - ovD) / (T - ovD + 0.5);
+  const f = (1 - Math.cos(theta)) / 2;
+  const waxing = theta < Math.PI;
+
+  const dots = [];
+  for (let d = 1; d <= T; d++) {
+    const a = ((d - 0.5) / T) * 2 * Math.PI;
+    const x = (C + R * Math.sin(a)).toFixed(1);
+    const y = (C - R * Math.cos(a)).toFixed(1);
+    const ph = phaseOfDay(d, r);
+    const past = d < day;
+    if (d === day) continue;
+    if (d === ovD) {
+      dots.push(`<circle cx="${x}" cy="${y}" r="8.5" fill="none" stroke="${DOT.dogurgan}" stroke-width="2" opacity="${past ? 1 : 0.8}"></circle>`);
+    }
+    dots.push(`<circle cx="${x}" cy="${y}" r="${d === ovD ? 4.5 : 5}" fill="${DOT[ph]}" opacity="${past ? 1 : 0.42}"></circle>`);
+  }
+  const ta = ((day - 0.5) / T) * 2 * Math.PI;
+  const tx = (C + R * Math.sin(ta)).toFixed(1);
+  const ty = (C - R * Math.cos(ta)).toFixed(1);
+  const label = `${T} günlük döngünün ${r.cycleDay}. günü, ${PHASE[r.phase].toLowerCase()}`;
+  return `<svg viewBox="0 0 ${S} ${S}" role="img" aria-label="${label}">
+    <defs><radialGradient id="glow"><stop offset="0" stop-color="#F1E6C8" stop-opacity=".32"></stop><stop offset="1" stop-color="#F1E6C8" stop-opacity="0"></stop></radialGradient></defs>
+    <circle cx="${C}" cy="${C}" r="${moonR + 46}" fill="url(#glow)" opacity="${(0.25 + 0.75 * f).toFixed(2)}"></circle>
+    <g transform="translate(${C} ${C})">
+      <circle r="${moonR}" fill="rgba(255,255,255,.08)"></circle>
+      <path d="${moonPath(f, waxing, moonR)}" fill="#F1E6C8"></path>
+    </g>
+    ${dots.join('')}
+    <circle cx="${tx}" cy="${ty}" r="15" fill="rgba(255,255,255,.18)"></circle>
+    <circle cx="${tx}" cy="${ty}" r="9" fill="#fff"></circle>
   </svg>`;
 }
 
-// Tipik hormon seyri. Ölçüm değil. Yumurtlama gününe göre hizalanır.
+// ---------- hormon grafiği (tipik seyir, ölçüm değil) ----------
+
 function hormoneSvg(r) {
   const c = r.current;
   const T = Math.max(r.cycleLength, r.cycleDay);
   const ov = c.ovulation - c.start + 1;
-  const W = 320, H = 110;
+  const W = 320, H = 104;
   const x = (d) => ((d - 1) / (T - 1)) * W;
   const y = (v) => H - 6 - v * (H - 16);
   const g = (d, m, s) => Math.exp(-((d - m) ** 2) / (2 * s * s));
   const sig = (d) => 1 / (1 + Math.exp(-(d - ov) * 1.5));
   const series = [
-    ['#3B3FA8', '', (d) => 0.1 + 0.82 * g(d, ov - 1, 2.6) + 0.36 * g(d, ov + 7, 4)],
-    ['#1F6F5C', '', (d) => 0.04 + 0.92 * g(d, ov - 0.5, 0.9)],
-    ['#B5432C', '5 4', (d) => 0.03 + 0.85 * g(d, ov + 7, 3.6) * sig(d)],
+    ['var(--lavanta)', '', (d) => 0.1 + 0.82 * g(d, ov - 1, 2.6) + 0.36 * g(d, ov + 7, 4)],
+    ['var(--deniz)', '', (d) => 0.04 + 0.92 * g(d, ov - 0.5, 0.9)],
+    ['var(--kil)', '5 4', (d) => 0.03 + 0.85 * g(d, ov + 7, 3.6) * sig(d)],
   ];
-  const lines = series
-    .map(([col, dash, f]) => {
-      const pts = [];
-      for (let d = 1; d <= T; d += 0.25) pts.push(`${x(d).toFixed(1)},${y(f(d)).toFixed(1)}`);
-      return `<polyline points="${pts.join(' ')}" fill="none" stroke="${col}" stroke-width="2.5" ${dash ? `stroke-dasharray="${dash}"` : ''}></polyline>`;
-    })
-    .join('');
-  const fF = c.fertileFrom - c.start + 1, fT = c.fertileTo - c.start + 1;
+  const lines = series.map(([col, dash, fn]) => {
+    const pts = [];
+    for (let d = 1; d <= T; d += 0.25) pts.push(`${x(d).toFixed(1)},${y(fn(d)).toFixed(1)}`);
+    return `<polyline points="${pts.join(' ')}" fill="none" style="stroke:${col}" stroke-width="2.5" ${dash ? `stroke-dasharray="${dash}"` : ''}></polyline>`;
+  }).join('');
   const todayX = x(Math.min(r.cycleDay, T));
-  return `<svg viewBox="0 0 ${W} ${H + 16}" style="width:100%;height:auto" role="img" aria-label="Tipik hormon seyri: östrojen yumurtlamadan hemen önce, LH yumurtlama gününde, progesteron yumurtlamadan yaklaşık bir hafta sonra zirve yapar.">
-    <rect x="0" y="0" width="${x(r.periodLength + 1)}" height="${H}" fill="#F7E3DE"></rect>
-    <rect x="${x(fF)}" y="0" width="${Math.max(0, x(fT + 1) - x(fF))}" height="${H}" fill="#E8F4EF"></rect>
-    <line x1="0" y1="${H}" x2="${W}" y2="${H}" stroke="#DCDCD6"></line>
+  return `<svg viewBox="0 0 ${W} ${H + 16}" style="width:100%;height:auto" role="img" aria-label="Tipik hormon seyri: östrojen yumurtlamadan hemen önce, LH yumurtlama sırasında, progesteron yumurtlamadan yaklaşık bir hafta sonra zirve yapar.">
+    <line x1="0" y1="${H}" x2="${W}" y2="${H}" style="stroke:var(--cizgi)"></line>
     ${lines}
-    <line x1="${todayX}" y1="0" x2="${todayX}" y2="${H}" stroke="#18181B" stroke-width="1.5"></line>
-    <text x="${Math.min(W - 18, Math.max(18, todayX))}" y="${H + 13}" text-anchor="middle" font-size="10" fill="#18181B">bugün</text>
-    <text x="2" y="${H + 13}" font-size="10" fill="#5F6068">1</text>
-    <text x="${W - 2}" y="${H + 13}" text-anchor="end" font-size="10" fill="#5F6068">${T}</text>
+    <line x1="${todayX}" y1="0" x2="${todayX}" y2="${H}" style="stroke:var(--murekkep)" stroke-width="1.5" stroke-dasharray="2 3"></line>
+    <text x="${Math.min(W - 18, Math.max(18, todayX))}" y="${H + 13}" text-anchor="middle" font-size="10.5" style="fill:var(--murekkep)" font-family="Figtree, sans-serif">bugün</text>
   </svg>`;
 }
 
@@ -157,161 +210,239 @@ function hormoneText(r) {
     case 'regl': return 'Östrojen ve progesteron en düşük seviyede. Rahim iç zarı dökülüyor. Bu sırada yumurtalıkta yeni bir folikül büyümeye başlar.';
     case 'folikuler': return r.inFertile
       ? 'Östrojen zirveye yaklaşıyor. Yumurtlamadan 1–2 gün önce LH ani bir zirve yapar ve yumurtayı serbest bırakır.'
-      : 'Östrojen yükseliyor. Yumurtalıkta bir folikül olgunlaşıyor. Döngü uzunluğundaki farkların çoğu bu evreden gelir.';
-    case 'luteal': return 'Yumurtlamadan sonra progesteron yükseliyor. Sabah sıcaklığı bu yüzden 0,2–0,5 °C artar. Gebelik olmazsa iki hormon da düşer ve regl başlar.';
-    case 'gecikmis': return 'Progesteron düşmeden regl başlamaz. Gecikmelerin çoğu yumurtlamanın geç olmasından kaynaklanır. Luteal evre çoğu kişide pek değişmez.';
+      : 'Östrojen yükseliyor ve bir folikül olgunlaşıyor. Döngü uzunluğundaki farkların çoğu bu evreden gelir.';
+    case 'luteal': return 'Yumurtlamadan sonra progesteron yükselir, akıntı azalır ve sabah sıcaklığı biraz artar. Gebelik olmazsa iki hormon da düşer ve regl başlar.';
+    case 'gecikmis': return 'Progesteron düşmeden regl başlamaz. Gecikmelerin çoğu yumurtlamanın geç olmasından kaynaklanır.';
     default: return '';
   }
 }
 
-// ---------- ekranlar ----------
+// ---------- gün işaretleri ----------
 
-const ICON = {
-  bugun: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="8"></circle><path d="M12 4a8 8 0 0 1 0 16a4 8 0 0 0 0-16z" fill="currentColor"></path></svg>',
-  takvim: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="4" y="5" width="16" height="15" rx="2"></rect><path d="M4 10h16M9 3v4M15 3v4"></path></svg>',
-  ayarlar: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M12 2v3M12 19v3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1L7 17M17 7l2.1-2.1"></path></svg>',
-  logo: '<svg width="56" height="56" viewBox="0 0 72 72" aria-hidden="true"><circle cx="36" cy="36" r="28" fill="none" stroke="#18181B" stroke-width="6"></circle><path d="M36 8 A28 28 0 0 1 36 64 A16 28 0 0 0 36 8 Z" fill="#3B3FA8"></path></svg>',
-};
-
-function renderNav(route) {
-  if (!route) { nav.innerHTML = ''; return; }
-  const item = (r, label, icon) => `<a href="#/${r}" ${route === r ? 'aria-current="page"' : ''}>${icon}${label}</a>`;
-  nav.innerHTML = `<div class="nav-inner">${item('', 'Bugün', ICON.bugun)}${item('takvim', 'Takvim', ICON.takvim)}${item('ayarlar', 'Ayarlar', ICON.ayarlar)}</div>`;
-}
-
-function viewOnboarding() {
-  const today = fromDayNum(todayNum());
-  if (state.ob === 1) {
-    return `<div class="col" style="gap:20px;padding-top:40px">
-      ${ICON.logo}
-      <h1 style="font-size:32px">Evre’ye hoş geldin</h1>
-      <p class="muted">Döngünü takip eder ve sonraki reglini tahmin eder. Verilerin sadece bu telefonda durur. Hesap açman gerekmez.</p>
-      <button class="btn primary big" data-act="ob-next">Başla</button>
-    </div>`;
-  }
-  if (state.ob === 2) {
-    const opts = [24, 26, 28, 30, 32, 34, 36];
-    return `<div class="col" style="gap:20px;padding-top:40px">
-      <span class="xs muted">1 / 2</span>
-      <h1>Döngün genelde kaç gün sürer?</h1>
-      <p class="muted">Bir reglin başladığı günden bir sonrakinin başladığı güne kadar. Birkaç döngü girdikten sonra Evre bunu senin verinden kendisi hesaplar.</p>
-      <div class="seg" role="group" aria-label="Döngü uzunluğu">
-        ${opts.map((o) => `<button data-act="ob-cycle" data-v="${o}" aria-pressed="${state.obCycle === o}">${o} gün</button>`).join('')}
-        <button data-act="ob-cycle" data-v="0" aria-pressed="${state.obCycle === 0}">Bilmiyorum</button>
-      </div>
-      <button class="btn primary big" data-act="ob-next" ${state.obCycle === null ? 'disabled' : ''}>Devam</button>
-    </div>`;
-  }
-  return `<div class="col" style="gap:20px;padding-top:40px">
-    <span class="xs muted">2 / 2</span>
-    <h1>Son reglin hangi gün başladı?</h1>
-    <p class="muted">Tam emin değilsen yaklaşık bir gün seç. Daha eski regllerini de sonra Takvim’den ekleyebilirsin.</p>
-    <label class="field">Başlangıç günü<input type="date" id="ob-date" max="${today}" value="${today}"></label>
-    <button class="btn primary big" data-act="ob-finish">Kaydet</button>
-    <button class="btn link" data-act="ob-skip">Hatırlamıyorum, sonra eklerim</button>
-  </div>`;
-}
-
-function viewHome(r) {
-  const today = todayNum();
-  const head = `<div class="row between"><div class="col" style="gap:2px"><span class="small muted">${F.wd.format(d2(today))}</span><h1>Bugün</h1></div></div>`;
-
-  if (r.state === 'bos') {
-    return `${head}
-      <div class="card"><h2>Henüz kayıt yok</h2><p class="small muted">Son reglinin başladığı günü gir. Tahminler buradan başlar.</p></div>
-      <button class="btn kil big" data-act="open-start">Regl başladı</button>`;
-  }
-
-  const c = r.current;
-  const s = r.stats;
-  const notices = [];
-  if (r.missingSuspected) {
-    notices.push(`<div class="notice warn col" style="gap:8px"><span>Son kayıttan bu yana <b>${r.cycleDay} gün</b> geçti. Arada bir regli girmeyi unutmuş olabilir misin?</span><a class="btn" href="#/takvim">Takvimde ekle</a></div>`);
-  } else if (r.phase === 'gecikmis') {
-    notices.push(r.withinRange
-      ? `<div class="notice info">Regl ${r.lateDays === 0 ? 'bugün bekleniyordu' : `${r.lateDays} gün gecikti`}. Bu, senin döngülerinin normal aralığında.</div>`
-      : `<div class="notice warn">Regl beklenen aralıktan geç kaldı (${r.lateDays} gün). Stres, hastalık, uyku ve seyahat döngüyü kaydırabilir. Hamilelik ihtimali varsa bir test kesin bilgi verir. Gecikme sık oluyorsa doktora danışmak iyi olur.</div>`);
-  }
-
-  const ovPast = today > c.fertileTo;
-  const pl = r.periodLength;
-  const day = (n) => n - c.start + 1;
-  const fF = day(c.fertileFrom), fT = day(c.fertileTo);
-  const lastP = state.periods.slice().sort((a, b) => (a.start < b.start ? 1 : -1))[0];
-  const canEnd = r.phase === 'regl' && lastP && !lastP.end;
-
-  return `${head}
-    <div class="ring-wrap">${ringSvg(r)}
-      <div class="ring-center">
-        <span class="day-big">${r.cycleDay}. gün</span>
-        <span class="small muted">${PHASE[r.phase]}</span>
-        ${r.inFertile ? '<span class="chip yesil" style="align-self:center;margin-top:4px">Doğurgan pencerede</span>' : ''}
-      </div>
-    </div>
-    <div class="legend">
-      <span><i class="sw" style="background:${COLORS.regl}"></i>Regl · 1–${pl}</span>
-      <span><i class="sw" style="background:${COLORS.folikuler}"></i>Foliküler · ${pl + 1}–${Math.max(pl + 1, fF - 1)}</span>
-      <span><i class="sw" style="background:${COLORS.dogurgan}"></i>Doğurgan · ${fF}–${fT}</span>
-      <span><i class="sw" style="background:${COLORS.luteal}"></i>Luteal · ${fT + 1}–${r.cycleLength}</span>
-    </div>
-    ${notices.join('')}
-    <div class="grid2">
-      <div class="card tile" style="gap:6px">
-        <span class="xs muted">Yumurtlama (tahmini)</span>
-        <span class="big">${dm(c.ovulation)}</span>
-        <span class="xs muted">±${c.ovulationHalf} gün · ${ovPast ? 'geçti' : rel(c.ovulation, today)}</span>
-        <span class="chip dusuk">Takvim tahmini</span>
-      </div>
-      <div class="card tile" style="gap:6px">
-        <span class="xs muted">Sonraki regl</span>
-        <span class="big">${range(c.nextFrom, c.nextTo)}</span>
-        <span class="xs muted">En olası ${dm(c.next)} · ${rel(c.next, today)}</span>
-        <span class="chip ${s.confidence}">${CONF[s.confidence]}</span>
-      </div>
-    </div>
-    <p class="small muted">${s.usedCycles
-      ? `Son ${s.usedCycles} döngünün ortası ${r.cycleLength} gün${s.stdev !== null ? `, döngülerin ±${Math.max(1, Math.round(s.stdev))} gün oynuyor` : ''}.`
-      : `Henüz tamamlanmış döngü yok. Şimdilik ${r.cycleLength} günlük varsayım kullanılıyor.`}
-      ${s.usedCycles < 3 ? ' Kayıt girdikçe aralık daralacak.' : ''}</p>
-    <div class="card">
-      <div class="row between"><h2>Hormonlar bu döngüde</h2><span class="xs muted">tipik seyir</span></div>
-      ${hormoneSvg(r)}
-      <div class="row xs muted" style="flex-wrap:wrap;gap:12px">
-        <span class="key"><i class="sw" style="height:3px;width:14px;background:#3B3FA8"></i>Östrojen</span>
-        <span class="key"><i class="sw" style="height:3px;width:14px;background:#1F6F5C"></i>LH</span>
-        <span class="key"><i class="sw" style="height:0;width:14px;border-top:3px dashed #B5432C;border-radius:0"></i>Progesteron</span>
-      </div>
-      <p class="small" style="color:#3F4047">${hormoneText(r)}</p>
-    </div>
-    <div class="notice dashed small"><b style="color:#18181B">Yumurtlama sadece tarihle tahmin ediliyor.</b> Bu yüzden güveni düşük. Sabah sıcaklığı ve LH testi bir sonraki sürümde gelecek. Onlar girilince yumurtlama “doğrulandı” olacak.</div>
-    <div class="row">
-      <button class="btn kil big" data-act="open-start">Regl başladı</button>
-      ${canEnd ? '<button class="btn big" data-act="open-end">Regl bitti</button>' : ''}
-    </div>
-    <p class="xs muted" style="text-align:center">Evre bir takip aracıdır. Doğurgan pencere tahmini doğum kontrolü için kullanılamaz.</p>`;
-}
-
-// Takvim günlerinin sınıfları. Kayıt tahminden, regl doğurgan günden önce gelir.
 function dayMarks(r) {
   const marks = new Map();
   const set = (n, cls) => { if (!marks.has(n)) marks.set(n, cls); };
   const ps = analyzeCycles(state.periods).periods;
-  const pl = r.state === 'tamam' ? r.periodLength : DEFAULTS.periodLength;
+  const pl = r && r.state === 'tamam' ? r.periodLength : DEFAULTS.periodLength;
   for (const p of ps) {
-    if (p.e !== null) for (let n = p.s; n <= p.e; n++) set(n, 'period');
-    else { set(p.s, 'period'); for (let n = p.s + 1; n < p.s + pl; n++) set(n, 'period-assumed'); }
+    if (p.e !== null) for (let n = p.s; n <= p.e; n++) set(n, 'm-period');
+    else { set(p.s, 'm-period'); for (let n = p.s + 1; n < p.s + pl; n++) set(n, 'm-period-assumed'); }
   }
-  if (r.state !== 'tamam') return marks;
+  // Kanama girilen günler de regl gibi işaretlenir
+  for (const d of state.days) if (d.bleeding >= 2) set(toDayNum(d.date), 'm-period');
+  if (!r || r.state !== 'tamam') return marks;
   const wins = [r.current, ...r.upcoming];
   for (const w of wins) {
-    set(w.next, 'pred-peak');
-    for (let n = w.nextFrom; n <= w.nextTo; n++) set(n, 'pred');
+    set(w.next, 'm-pred-peak');
+    for (let n = w.nextFrom; n <= w.nextTo; n++) set(n, 'm-pred');
   }
   for (const w of wins) {
-    set(w.ovulation, 'ov');
-    for (let n = w.fertileFrom; n <= w.fertileTo; n++) set(n, 'fertile');
+    set(w.ovulation, 'm-ov');
+    for (let n = w.fertileFrom; n <= w.fertileTo; n++) set(n, 'm-fertile');
   }
   return marks;
+}
+
+// ---------- ekran parçaları ----------
+
+function renderNav(route) {
+  if (route === null) { nav.innerHTML = ''; return; }
+  const item = (r, label, icon) => `<a href="#/${r}" ${route === r ? 'aria-current="page"' : ''}>${icon}<span>${label}</span></a>`;
+  nav.innerHTML = `<div class="nav-inner">${item('', 'Bugün', ICON.bugun)}${item('takvim', 'Takvim', ICON.takvim)}${item('ayarlar', 'Ayarlar', ICON.ayarlar)}</div>`;
+}
+
+const topBar = (today) => `<header class="top"><a class="brand" href="#/" aria-label="Evre, ana sayfa">${ICON.logo(30)}<span>evre</span></a><span class="date">${F.wd.format(d2(today))}</span></header>`;
+
+function heroHtml(r, today) {
+  if (r.state !== 'tamam') {
+    return `<section class="hero">${starsSvg()}
+      <div class="dial">${dialSvg(null)}</div>
+      <div class="hero-text"><span class="hero-day">Hoş geldin</span><span class="hero-phase">Son reglinin başladığı günü gir, tahminler oradan başlar.</span></div>
+      <div class="hero-actions"><button class="btn moon" data-act="open-start">Regl başladı</button></div></section>`;
+  }
+  const c = r.current;
+  const lastP = state.periods.slice().sort((a, b) => (a.start < b.start ? 1 : -1))[0];
+  const canEnd = r.phase === 'regl' && lastP && !lastP.end;
+  let next;
+  if (r.phase === 'gecikmis') {
+    next = `<span class="hero-next">${r.lateDays === 0 ? 'Regl bugün bekleniyordu' : `Regl <b>${r.lateDays} gün</b> gecikti`}</span>`;
+  } else {
+    next = `<span class="hero-next">Sonraki regl <b>${range(c.nextFrom, c.nextTo)}</b></span>
+      <span class="xs" style="color:#BDB5E8">En olası ${dm(c.next)}, ${rel(c.next, today)}</span>`;
+  }
+  const ovPast = today > c.ovulation + 1;
+  const ovLine = r.stats.ovulationSource === 'akinti'
+    ? `Yumurtlama ${dm(c.ovulation)}, akıntıyla doğrulandı`
+    : `Yumurtlama ${ovPast ? 'büyük ihtimalle geçti' : `tahmini ${dm(c.ovulation)}, ±${c.ovulationHalf} gün`}`;
+  next += `<span class="hero-ov">${ovLine}</span>`;
+  const pills = [];
+  if (r.inFertile) pills.push(`<span class="pill fertile">${r.fertileSign && !(today >= c.fertileFrom && today <= c.fertileTo) ? 'Doğurgan belirti' : 'Doğurgan pencere'}</span>`);
+  if (r.phase === 'gecikmis' && !r.withinRange) pills.push('<span class="pill late">Beklenen aralığın dışında</span>');
+  return `<section class="hero" aria-label="Döngü durumu">${starsSvg()}
+    <div class="dial">${dialSvg(r)}</div>
+    <div class="hero-text">
+      <span class="hero-day">${r.cycleDay}. gün</span>
+      <span class="hero-phase">${PHASE[r.phase]}</span>
+      ${pills.length ? `<div class="row" style="justify-content:center;flex-wrap:wrap;margin-top:4px">${pills.join('')}</div>` : ''}
+      ${next}
+    </div>
+    <div class="hero-actions">
+      <button class="btn moon" data-act="open-start">Regl başladı</button>
+      ${canEnd ? '<button class="btn ghost-dark" data-act="open-end">Regl bitti</button>' : ''}
+    </div>
+  </section>`;
+}
+
+function stripHtml(r, today) {
+  const marks = dayMarks(r);
+  const out = [];
+  for (let n = today - 10; n <= today + 10; n++) {
+    const iso = fromDayNum(n);
+    const cls = marks.get(n) || '';
+    const logged = state.dayIdx.has(iso);
+    const wn = n === today ? 'Bugün' : F.wds.format(d2(n));
+    out.push(`<button class="wd ${n === today ? 'today' : ''} ${logged ? 'logged' : ''}" data-act="day" data-n="${n}" aria-label="${F.wd.format(d2(n))}">
+      <span class="wn">${wn}</span><span class="dn ${cls}">${d2(n).getUTCDate()}</span><span class="dot"></span></button>`);
+  }
+  return `<div class="strip" id="strip" aria-label="Önceki ve sonraki günler">${out.join('')}</div>`;
+}
+
+function chipsHtml(iso, log) {
+  const mucus = log && typeof log.mucus === 'number' ? log.mucus : null;
+  const bleed = log && typeof log.bleeding === 'number' ? log.bleeding : null;
+  const m = MUCUS_LABELS.map((l, i) => `<button class="chip-btn mucus" data-act="log" data-f="mucus" data-v="${i}" data-date="${iso}" aria-pressed="${mucus === i}">${ICON.mucus[i]}<span>${l}</span></button>`).join('');
+  const b = BLEEDING_LABELS.map((l, i) => `<button class="chip-btn bleed" data-act="log" data-f="bleeding" data-v="${i}" data-date="${iso}" aria-pressed="${bleed === i}">${ICON.bleed[i]}<span>${l}</span></button>`).join('');
+  return `<div class="log-group"><h3>Akıntı</h3><div class="chips c4" role="group" aria-label="Akıntı">${m}</div>
+      <span class="xs muted">Gün içinde gördüğün en kaygan kıvamı seç. Doruk günü bulmak için en önemli bilgi bu.</span></div>
+    <div class="log-group"><h3>Kanama</h3><div class="chips c5" role="group" aria-label="Kanama">${b}</div></div>`;
+}
+
+function logHtml(today) {
+  const iso = fromDayNum(today);
+  const log = state.dayIdx.get(iso);
+  return `<section class="section" aria-labelledby="log-h">
+    <div class="row between"><h2 id="log-h">Bugünkü kayıt</h2>
+      <span class="saved">${log ? `${ICON.check}Kaydedildi` : '<span class="muted" style="font-weight:500">Henüz girilmedi</span>'}</span></div>
+    <div class="log">${chipsHtml(iso, log)}</div>
+  </section>`;
+}
+
+function insightsHtml(r, today) {
+  const cards = [];
+  const c = r.current;
+  const todayLog = state.dayIdx.get(fromDayNum(today));
+  if (r.peak && r.peak.confirmed && r.stats.ovulationSource === 'akinti') {
+    cards.push(['t-deniz', 'Doruk gün doğrulandı', `Akıntın ${dm(toDayNum(r.peak.date))} günü en kaygan haline ulaştı ve sonra azaldı. Yumurtlama büyük ihtimalle o gün oldu. Sonraki regl tahmini buna göre güncellendi.`]);
+  } else if (todayLog && todayLog.mucus === 3) {
+    cards.push(['t-deniz', 'En doğurgan işaret', 'Yumurta akı kıvamı yumurtlamanın çok yakın olduğunu gösterir. Kıvam azaldıktan 3 gün sonra doruk gün doğrulanır.']);
+  } else if (r.fertileSign) {
+    cards.push(['t-deniz', 'Doğurgan belirti', 'Kremsi ya da kaygan akıntı, östrojenin yükseldiğini ve doğurgan pencerenin açıldığını gösterir.']);
+  }
+  const left = c.next - today;
+  if (r.phase !== 'gecikmis' && left >= 1 && left <= 3) {
+    cards.push(['t-kil', 'Regl yaklaşıyor', `En olası gün ${dm(c.next)}, ${rel(c.next, today)}. Aralık ${range(c.nextFrom, c.nextTo)}.`]);
+  }
+  if (r.phase === 'gecikmis') {
+    cards.push(['t-amber', r.withinRange ? 'Normal aralıkta' : 'Gecikme uzadı', r.withinRange
+      ? 'Bu gecikme senin döngülerinin olağan oynama aralığında.'
+      : 'Stres, hastalık, uyku ve seyahat döngüyü kaydırabilir. Hamilelik ihtimali varsa bir test kesin bilgi verir. Sık oluyorsa doktora danışmak iyi olur.']);
+  }
+  if (r.missingSuspected) {
+    cards.push(['t-amber', 'Bir kayıt eksik olabilir', `Son reglden bu yana ${r.cycleDay} gün geçti. Arada bir regli girmeyi unuttuysan takvimden ekleyebilirsin.`]);
+  }
+  if (r.luteal.learned) {
+    cards.push(['t-lavanta', `Luteal süren ${r.luteal.days} gün`, `${r.luteal.samples} döngüdeki doruk günlerinden ölçüldü. Tahminler artık bu kişisel değeri kullanıyor.`]);
+  }
+  const cycleLogs = state.days.filter((d) => typeof d.mucus === 'number' && toDayNum(d.date) >= c.start).length;
+  if (cycleLogs === 0 && (r.phase === 'folikuler' || r.phase === 'regl')) {
+    cards.push(['t-lavanta', 'Akıntıyı takip et', 'Doğurgan pencere yaklaşırken akıntı değişir. Her gün bir dokunuş, yumurtlama tahminini takvim tahmininden çok daha keskin yapar.']);
+  }
+  cards.push(['t-lavanta', PHASE[r.phase], hormoneText(r)]);
+  return `<section class="section" aria-labelledby="ins-h"><h2 id="ins-h">Senin için</h2>
+    <div class="insights">${cards.slice(0, 4).map(([t, h, p]) => `<article class="insight ${t}"><h3>${h}</h3><p>${p}</p></article>`).join('')}</div></section>`;
+}
+
+// FIGO (2018) normal aralıkları: sıklık 24–38 gün, en kısa ile en uzun döngü farkı ≤7–9 gün, kanama ≤8 gün.
+function statsHtml(r) {
+  const used = r.cycles.filter((c) => c.used).slice(-6);
+  if (used.length < 2) {
+    return `<section class="section"><h2>Döngün</h2><div class="stats"><p class="small muted" style="padding:12px 0">İki döngü tamamlanınca burada döngü uzunluğunun, düzeninin ve regl süresinin normal aralıkta olup olmadığını göreceksin.</p></div></section>`;
+  }
+  const lens = used.map((c) => c.length);
+  const spread = Math.max(...lens) - Math.min(...lens);
+  const ended = state.periods.filter((p) => p.end).map((p) => toDayNum(p.end) - toDayNum(p.start) + 1);
+  const ok = (t) => `<span class="badge ok">${ICON.check}${t}</span>`;
+  const warn = (t) => `<span class="badge warn">${ICON.alert}${t}</span>`;
+  const rows = [
+    ['Döngü uzunluğu', 'normal aralık 24–38 gün', `${r.cycleLength} gün`, r.cycleLength >= 24 && r.cycleLength <= 38 ? ok('Normal') : warn('Aralık dışı')],
+    ['Düzen', 'en kısa ile en uzun arası fark', `${spread} gün`, spread <= 7 ? ok('Düzenli') : spread <= 9 ? warn('Sınırda') : warn('Düzensiz')],
+  ];
+  if (ended.length) {
+    const pl = Math.round(median(ended));
+    rows.push(['Regl süresi', 'normal aralık en fazla 8 gün', `${pl} gün`, pl <= 8 ? ok('Normal') : warn('Uzun')]);
+  }
+  const maxL = Math.max(45, ...lens, r.cycleDay);
+  const h = (v) => `${(v / maxL) * 100}%`;
+  const bars = used.map((c) => `<div class="b ${c.length < 24 || c.length > 38 ? 'out' : ''}"><span>${c.length}</span><i style="height:${h(c.length)}"></i></div>`).join('')
+    + `<div class="b now"><span>${r.cycleDay}</span><i style="height:${h(r.cycleDay)}"></i></div>`;
+  return `<section class="section" aria-labelledby="st-h"><h2 id="st-h">Döngün</h2>
+    <div class="stats">
+      ${rows.map(([a, b, v, s]) => `<div class="stat"><div class="lbl"><span>${a}</span><span class="xs muted">${b}</span></div><span class="val">${v}</span>${s}</div>`).join('')}
+      <div class="bars" role="img" aria-label="Son döngü uzunlukları: ${lens.join(', ')} gün. Şu anki döngü ${r.cycleDay}. gününde.">
+        <div class="band" style="bottom:calc(${h(24)} - 18px);height:calc(${h(38)} - ${h(24)})"></div>${bars}</div>
+      <p class="xs muted" style="padding-top:8px">Yeşil bant 24–38 gün. Normal aralıklar FIGO'nun (Uluslararası Jinekoloji ve Obstetrik Federasyonu) tanımlarına göre. Taralı sütun şu anki döngü.</p>
+    </div></section>`;
+}
+
+function hormonesHtml(r) {
+  return `<section class="hormones" aria-labelledby="ho-h">
+    <div class="row between"><h2 id="ho-h">Hormonlar</h2><span class="xs muted">tipik seyir, ölçüm değil</span></div>
+    ${hormoneSvg(r)}
+    <div class="row xs muted" style="flex-wrap:wrap;gap:14px">
+      <span class="key"><i class="sw" style="background:var(--lavanta)"></i>Östrojen</span>
+      <span class="key"><i class="sw" style="background:var(--deniz)"></i>LH</span>
+      <span class="key"><i class="sw" style="background:transparent;border-top:3px dashed var(--kil);height:0"></i>Progesteron</span>
+    </div></section>`;
+}
+
+// ---------- ekranlar ----------
+
+function viewOnboarding() {
+  const today = fromDayNum(todayNum());
+  const steps = {
+    1: `<span class="hero-day" style="font-size:34px">Evre’ye hoş geldin</span>
+        <span class="hero-phase">Döngünü ay evreleri gibi izler, sonraki reglini tahmin eder. Verilerin sadece bu telefonda durur. Hesap açman gerekmez.</span>
+        <div class="hero-actions" style="width:100%"><button class="btn moon" data-act="ob-next">Başla</button></div>`,
+    2: `<span class="hero-day" style="font-size:28px">Döngün genelde kaç gün sürer?</span>
+        <span class="hero-phase">Bir reglin başladığı günden bir sonrakine kadar. Birkaç döngüden sonra Evre bunu kendisi hesaplar.</span>
+        <div class="seg" role="group" aria-label="Döngü uzunluğu" style="justify-content:center;margin-top:10px">
+          ${[24, 26, 28, 30, 32, 35].map((o) => `<button data-act="ob-cycle" data-v="${o}" aria-pressed="${state.obCycle === o}">${o} gün</button>`).join('')}
+          <button data-act="ob-cycle" data-v="0" aria-pressed="${state.obCycle === 0}">Bilmiyorum</button>
+        </div>
+        <div class="hero-actions" style="width:100%"><button class="btn moon" data-act="ob-next" ${state.obCycle === null ? 'disabled' : ''}>Devam</button></div>`,
+    3: `<span class="hero-day" style="font-size:28px">Son reglin hangi gün başladı?</span>
+        <span class="hero-phase">Tam emin değilsen yaklaşık bir gün seç. Daha eskileri sonra takvimden ekleyebilirsin.</span>
+        <label class="field" style="width:100%;margin-top:10px;color:#fff;text-align:left">Başlangıç günü<input type="date" id="ob-date" max="${today}" value="${today}" style="color:var(--murekkep)"></label>
+        <div class="hero-actions" style="width:100%"><button class="btn moon" data-act="ob-finish">Kaydet</button></div>
+        <button class="btn link" data-act="ob-skip" style="color:#CFC8F2">Hatırlamıyorum, sonra eklerim</button>`,
+  };
+  return `<div class="section welcome"><section class="hero">${starsSvg()}<div class="dial">${dialSvg(null)}</div>
+    <div class="hero-text" style="gap:10px">${steps[state.ob]}</div></section></div>`;
+}
+
+function viewHome(r) {
+  const today = todayNum();
+  if (r.state !== 'tamam') {
+    return `${topBar(today)}${heroHtml(r, today)}${logHtml(today)}`;
+  }
+  return `${topBar(today)}
+    ${heroHtml(r, today)}
+    ${stripHtml(r, today)}
+    ${logHtml(today)}
+    ${insightsHtml(r, today)}
+    ${statsHtml(r)}
+    ${hormonesHtml(r)}
+    <p class="note">Evre bir takip aracıdır. Yumurtlama ve doğurgan pencere tahminleri doğum kontrolü için kullanılamaz.</p>`;
 }
 
 function viewCalendar(r) {
@@ -320,109 +451,115 @@ function viewCalendar(r) {
   const { y, m } = state.calMonth;
   const first = Math.floor(Date.UTC(y, m, 1) / DAY_MS);
   const days = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
-  const lead = (d2(first).getUTCDay() + 6) % 7; // pazartesi başlangıç
+  const lead = (d2(first).getUTCDay() + 6) % 7;
   const marks = dayMarks(r);
   const cells = [];
   for (let i = 0; i < lead; i++) cells.push('<span class="day empty" aria-hidden="true"></span>');
   for (let i = 0; i < days; i++) {
     const n = first + i;
-    const cls = [marks.get(n) || '', n === today ? 'today' : ''].join(' ');
-    cells.push(`<button class="day ${cls}" data-act="day" data-n="${n}" aria-label="${dm(n)}">${i + 1}</button>`);
+    const logged = state.dayIdx.has(fromDayNum(n));
+    cells.push(`<button class="day ${marks.get(n) || ''} ${n === today ? 'today' : ''} ${logged ? 'logged' : ''}" data-act="day" data-n="${n}" aria-label="${dm(n)}">${i + 1}</button>`);
   }
 
-  const cyc = r.state === 'tamam' ? r.cycles : [];
+  const ok = r.state === 'tamam';
+  const cyc = ok ? r.cycles : [];
+  const ps = analyzeCycles(state.periods).periods;
   const STATUS = {
-    aykiri: (c) => `${c.length} gün, diğerlerinden çok farklı. Doğru mu? Doğruysa hesaba katarım.`,
+    aykiri: (c) => `${c.length} gün, diğerlerinden çok farklı. Doğruysa hesaba katarım.`,
     olasi_eksik: (c) => `${c.length} gün, normalin yaklaşık iki katı. Arada bir regli girmeyi unutmuş olabilir misin?`,
     cok_kisa: (c) => `${c.length} gün çok kısa. Aynı regl iki kez girilmiş olabilir.`,
   };
-  const ps = analyzeCycles(state.periods).periods;
-  const maxLen = Math.max(35, ...cyc.map((c) => c.length), r.state === 'tamam' ? r.cycleDay : 0);
+  const maxLen = Math.max(35, ...cyc.map((c) => c.length), ok ? r.cycleDay : 0);
   const rows = [];
-  if (r.state === 'tamam') {
-    rows.push(`<div class="row small"><span style="width:62px" class="muted">${shortStart(ps[ps.length - 1].start, today)}</span><div class="bar"><div style="width:${(r.cycleDay / maxLen) * 100}%;background:#ECD3CC"></div></div><span style="width:64px;text-align:right" class="muted">şu an ${r.cycleDay}.</span></div>`);
+  if (ok) {
+    rows.push(`<div class="hist-row"><span class="when">${shortStart(ps[ps.length - 1].start, today)}</span><div class="bar"><i style="width:${(r.cycleDay / maxLen) * 100}%;background:repeating-linear-gradient(135deg,var(--lavanta) 0 3px,transparent 3px 7px)"></i></div><span class="len muted" style="font-weight:600">şu an</span></div>`);
   }
   cyc.slice().reverse().forEach((c) => {
-    const bad = !c.used;
-    const color = c.used ? (c.status === 'ok' ? COLORS.regl : '#D9A066') : '#C9C9C3';
-    rows.push(`<div class="row small"><span style="width:62px" class="muted">${shortStart(c.start, today)}</span><div class="bar"><div style="width:${(c.length / maxLen) * 100}%;background:${color}"></div></div><span style="width:64px;text-align:right;font-weight:600">${c.length} gün</span></div>`);
-    if (bad && STATUS[c.status]) {
+    const color = c.used ? (c.status === 'ok' ? 'var(--lavanta)' : 'var(--amber)') : '#C9C4DC';
+    const extra = c.peak ? `<span class="xs muted" style="display:block">doruk ${dms(toDayNum(c.peak))}${c.luteal ? `, luteal ${c.luteal} gün` : ''}</span>` : '';
+    rows.push(`<div class="hist-row"><span class="when">${shortStart(c.start, today)}${extra}</span><div class="bar"><i style="width:${(c.length / maxLen) * 100}%;background:${color}"></i></div><span class="len">${c.length} gün</span></div>`);
+    if (!c.used && STATUS[c.status]) {
       const idx = ps.findIndex((p) => p.start === c.start);
       const nextStart = ps[idx + 1] && ps[idx + 1].start;
-      const ref = r.cycleLength;
       const actions = {
         aykiri: `<button class="btn" data-act="confirm" data-start="${c.start}">Doğru, hesaba kat</button>`,
-        olasi_eksik: `<button class="btn" data-act="open-start" data-preset="${fromDayNum(toDayNum(c.start) + ref)}">Arada regl ekle</button><button class="btn" data-act="confirm" data-start="${c.start}">Doğru</button>`,
+        olasi_eksik: `<button class="btn" data-act="open-start" data-preset="${fromDayNum(toDayNum(c.start) + r.cycleLength)}">Arada regl ekle</button><button class="btn" data-act="confirm" data-start="${c.start}">Doğru</button>`,
         cok_kisa: `<button class="btn danger" data-act="ask-delete" data-start="${nextStart}">${shortStart(nextStart, today)} kaydını sil</button>`,
       }[c.status];
-      rows.push(`<div class="notice warn col small" style="gap:8px"><span>${STATUS[c.status](c)}</span><div class="row" style="flex-wrap:wrap">${actions}</div></div>`);
+      rows.push(`<div class="notice warn" style="margin:4px 0 10px"><p class="small">${STATUS[c.status](c)}</p><div class="row" style="flex-wrap:wrap;margin-top:8px">${actions}</div></div>`);
     } else if (c.confirmed && c.status !== 'ok') {
-      rows.push(`<div class="row xs muted" style="padding-left:72px"><span>Onayladın, hesaba katılıyor.</span><button class="btn link" data-act="unconfirm" data-start="${c.start}">Geri al</button></div>`);
+      rows.push(`<div class="row xs muted" style="justify-content:flex-end"><span>Onayladın, hesaba katılıyor.</span><button class="btn link" data-act="unconfirm" data-start="${c.start}">Geri al</button></div>`);
     }
   });
 
-  return `<div class="row between">
-      <button class="btn" data-act="month" data-d="-1" aria-label="Önceki ay" style="width:44px;padding:0">‹</button>
-      <h1 style="font-size:22px;text-transform:capitalize">${F.my.format(d2(first))}</h1>
-      <button class="btn" data-act="month" data-d="1" aria-label="Sonraki ay" style="width:44px;padding:0">›</button>
+  const lg = (cls, t) => `<span class="key"><span class="lg ${cls}"></span>${t}</span>`;
+  return `${topBar(today)}
+    <div class="row between">
+      <button class="btn" data-act="month" data-d="-1" aria-label="Önceki ay" style="width:48px;padding:0">‹</button>
+      <h2 style="text-transform:capitalize;font-size:24px">${F.my.format(d2(first))}</h2>
+      <button class="btn" data-act="month" data-d="1" aria-label="Sonraki ay" style="width:48px;padding:0">›</button>
     </div>
-    <div class="card">
+    <div class="cal-wrap">
       <div class="cal-head"><span>Pt</span><span>Sa</span><span>Ça</span><span>Pe</span><span>Cu</span><span>Ct</span><span>Pz</span></div>
       <div class="cal">${cells.join('')}</div>
-      <div class="row xs muted" style="flex-wrap:wrap;gap:12px;padding-top:4px">
-        <span class="key"><i class="sw" style="background:#B5432C"></i>Regl</span>
-        <span class="key"><i class="sw" style="background:#E4E4F5"></i>Regl tahmini</span>
-        <span class="key"><i class="sw" style="background:#DCEFE8"></i>Doğurgan</span>
-        <span class="key"><i class="sw" style="background:#1F6F5C"></i>Yumurtlama</span>
-      </div>
-      <span class="xs muted">Bir güne dokunarak regl ekleyebilir ya da değiştirebilirsin.</span>
+      <div class="legend">${lg('m-period', 'Regl')}${lg('m-pred', 'Regl tahmini')}${lg('m-fertile', 'Doğurgan')}${lg('m-ov', 'Yumurtlama')}<span class="key">Altta nokta: kayıt var</span></div>
     </div>
-    <div class="row between"><h2>Geçmiş döngüler</h2>${r.state === 'tamam' && r.stats.usedCycles ? `<span class="xs muted">Ortası ${r.cycleLength} gün</span>` : ''}</div>
-    <div class="col" style="gap:10px">${rows.length ? rows.join('') : '<p class="small muted">İki regl girince ilk döngü burada görünür.</p>'}</div>`;
+    <p class="xs muted" style="margin-top:-14px;padding:0 6px">Bir güne dokunarak o günün akıntı ve kanama kaydını girebilir, regl başlangıcı ekleyebilirsin.</p>
+    <section class="section"><div class="row between"><h2>Geçmiş döngüler</h2>${ok && r.stats.usedCycles ? `<span class="xs muted">ortası ${r.cycleLength} gün</span>` : ''}</div>
+      <div class="hist">${rows.length ? rows.join('') : '<p class="small muted" style="padding:12px 0">İki regl girince ilk döngü burada görünür.</p>'}</div></section>`;
 }
 
-function viewSettings() {
+function viewSettings(r) {
   const st = state.settings;
-  return `<h1>Ayarlar</h1>
-    <div class="card">
-      <h2>Tahmin</h2>
-      <label class="field">Tipik döngü uzunluğu
-        <input type="number" inputmode="numeric" min="20" max="45" data-setting="cycleLength" value="${st.cycleLength || DEFAULTS.cycleLength}">
-      </label>
-      <span class="xs muted">Sadece henüz tamamlanmış döngü yokken kullanılır. Sonra kendi verin geçer.</span>
-      <label class="field">Luteal süre (gün)
-        <input type="number" inputmode="numeric" min="9" max="17" data-setting="lutealLength" value="${st.lutealLength || DEFAULTS.lutealLength}">
-      </label>
-      <span class="xs muted">Yumurtlamadan regle kadar geçen süre. Büyük bir çalışmada ortalaması 12,4 gün çıktı. Sıcaklık takibi gelince kişisel değerin otomatik hesaplanacak.</span>
-    </div>
-    <div class="card">
-      <h2>Partner paylaşımı</h2>
-      <p class="small muted">Bir sonraki sürümde. Kapalı başlayacak ve sadece sen açıp kapatabileceksin.</p>
-    </div>
-    <div class="card">
-      <h2>Verim</h2>
-      <p class="small muted">Tüm kayıtların bu telefonda duruyor. Telefonu değiştirmeden önce yedek al.</p>
-      <div class="row" style="flex-wrap:wrap">
-        <button class="btn" data-act="export">Yedeği indir</button>
-        <label class="btn" style="cursor:pointer">Yedeği yükle<input type="file" accept="application/json,.json" data-act="import" class="visually-hidden"></label>
-      </div>
-      <button class="btn danger" data-act="ask-wipe">Tüm verileri sil</button>
-    </div>
-    <div class="card">
-      <h2>Tahmin nasıl yapılıyor?</h2>
-      <p class="small" style="color:#3F4047">Son 6 döngünün ortanca uzunluğu alınır. Normalden çok sapan bir döngü, sen onaylayana kadar hesaba katılmaz. Çoğu zaman unutulmuş bir kayıttır. Aralığın genişliği senin döngülerinin ne kadar oynadığına göre ayarlanır. Yumurtlama, sonraki regl tarihinden luteal süre kadar geriye gidilerek bulunur. Doğurgan pencere yumurtlamadan 5 gün önce başlar, 1 gün sonra biter.</p>
-    </div>
-    <p class="xs muted" style="text-align:center">Evre 0.1</p>`;
+  const n = notifyCfg();
+  const today = todayNum();
+  let notifyBody;
+  if (!pushSupported()) {
+    notifyBody = '<div class="item"><span class="t"><span>Bu tarayıcı bildirim desteklemiyor</span><span class="xs muted">iPhone’da iOS 16.4 ya da sonrası gerekir.</span></span></div>';
+  } else if (!isStandalone()) {
+    notifyBody = '<div class="item"><span class="t"><span>Önce ana ekrana ekle</span><span class="xs muted">iPhone bildirimleri sadece ana ekrandaki uygulamaya izin veriyor. Safari’de Paylaş düğmesine bas, Ana Ekrana Ekle’yi seç ve Evre’yi oradan aç.</span></span></div>';
+  } else if (!serverReady()) {
+    notifyBody = '<div class="item"><span class="t"><span>Bildirim sunucusu henüz kurulmadı</span><span class="xs muted">Bir sonraki güncellemede açılacak.</span></span></div>';
+  } else {
+    const sw = (on, act, label) => `<button class="switch" role="switch" aria-checked="${on}" data-act="${act}" aria-label="${label}"><span></span></button>`;
+    notifyBody = `
+      <div class="item"><span class="t"><span>Günlük hatırlatma</span><span class="xs muted">O gün kayıt girilmezse gelir. Girildiği an o günün kalanları iptal olur.</span></span>${sw(n.enabled, n.enabled ? 'notify-off' : 'notify-on', 'Günlük hatırlatma')}</div>
+      ${n.enabled ? `
+      <div class="item"><label class="t" for="ns-start"><span>İlk hatırlatma</span></label><input type="time" id="ns-start" data-nset="start" value="${n.start}"></div>
+      <div class="item"><label class="t" for="ns-int"><span>Aralık</span></label><select id="ns-int" data-nset="interval">${[30, 60, 90, 120].map((v) => `<option value="${v}" ${n.interval === v ? 'selected' : ''}>${v} dk</option>`).join('')}</select></div>
+      <div class="item"><span class="t"><span>En fazla</span><span class="xs muted">Gece yarısını geçen hatırlatma gönderilmez.</span></span><div class="seg">${[1, 2, 3, 4].map((v) => `<button data-act="notify-count" data-v="${v}" aria-pressed="${n.count === v}">${v}</button>`).join('')}</div></div>
+      <div class="item"><span class="t"><span>Kilit ekranında ayrıntı</span><span class="xs muted">Açıkken bildirimde döngü günü ve evre yazar. Kapalıyken sadece “Evre” ve hatırlatma görünür.</span></span>${sw(n.detail, 'notify-detail', 'Kilit ekranında ayrıntı')}</div>
+      <div class="item"><span class="t"><span>Deneme</span><span class="xs muted">Birkaç saniye içinde bir bildirim gelir.</span></span><button class="btn" data-act="notify-test">Gönder</button></div>` : ''}`;
+  }
+  const badge = st.badge || 'gun';
+  const lut = r && r.state === 'tamam' ? r.luteal : null;
+  return `${topBar(today)}<h2 style="font-size:28px">Ayarlar</h2>
+    <section class="section"><h3>Bildirimler</h3><div class="group">${notifyBody}</div></section>
+    <section class="section"><h3>Simge rozeti</h3><div class="group"><div class="item"><span class="t"><span>Ana ekran simgesinde</span><span class="xs muted">Bildirim izni verildiğinde görünür.</span></span>
+      <div class="seg">${[['gun', 'Döngü günü'], ['kalan', 'Regle kalan'], ['kapali', 'Kapalı']].map(([v, t]) => `<button data-act="badge" data-v="${v}" aria-pressed="${badge === v}">${t}</button>`).join('')}</div></div></div></section>
+    <section class="section"><h3>Tahmin</h3><div class="group">
+      <div class="item"><label class="t" for="s-cycle"><span>Tipik döngü</span><span class="xs muted">Sadece tamamlanmış döngü yokken kullanılır.</span></label><input type="number" id="s-cycle" inputmode="numeric" min="20" max="45" data-setting="cycleLength" value="${st.cycleLength || DEFAULTS.cycleLength}"></div>
+      <div class="item"><label class="t" for="s-lut"><span>Luteal süre</span><span class="xs muted">${lut && lut.learned ? `Şu an ölçülen kişisel değer kullanılıyor: ${lut.days} gün.` : 'Varsayılan 13 gün. Akıntıyla iki döngü doğrulanınca kişisel değer otomatik kullanılır.'}</span></label><input type="number" id="s-lut" inputmode="numeric" min="9" max="17" data-setting="lutealLength" value="${st.lutealLength || DEFAULTS.lutealLength}"></div>
+    </div></section>
+    <section class="section"><h3>Partner paylaşımı</h3><div class="group"><div class="item"><span class="t"><span>Yakında</span><span class="xs muted">Kapalı başlayacak, sadece sen açıp kapatabileceksin. Veriler uçtan uca şifreli gidecek.</span></span></div></div></section>
+    <section class="section"><h3>Verim</h3><div class="group">
+      <div class="item"><span class="t"><span>Yedek</span><span class="xs muted">Tüm kayıtların bu telefonda. Telefon değiştirmeden önce yedek al.</span></span>
+        <div class="row"><button class="btn" data-act="export">İndir</button><label class="btn" style="cursor:pointer">Yükle<input type="file" accept="application/json,.json" data-act="import" class="visually-hidden"></label></div></div>
+      <div class="item"><span class="t"><span>Tüm verileri sil</span></span><button class="btn danger" data-act="ask-wipe">Sil</button></div>
+    </div></section>
+    <section class="section"><h3>Tahmin nasıl yapılıyor?</h3><div class="group" style="padding:16px 18px"><p class="small muted">Sonraki regl, son 6 döngünün ortanca uzunluğundan hesaplanır. Normalden çok sapan bir döngü, sen onaylayana kadar hesaba katılmaz. Akıntıda doruk gün doğrulanınca, yani en kaygan günden sonra 3 gün daha kuru ya da yapışkan geçince, yumurtlama o gün kabul edilir ve sonraki regl “doruk gün + luteal süre” olarak yeniden hesaplanır. Doğurgan pencere yumurtlamadan 5 gün önce başlar, 1 gün sonra biter.</p></div></section>
+    <p class="note">Evre 0.2</p>`;
 }
 
-// ---------- alt sayfalar (sheet) ----------
+// ---------- alt sayfalar ----------
 
 function sheetHtml(s) {
   const today = todayNum();
   const todayIso = fromDayNum(today);
+  const grab = '<span class="grab" aria-hidden="true"></span>';
   if (s.type === 'start') {
     const v = s.value || todayIso;
-    return `<h2 id="sheet-title">Regl hangi gün başladı?</h2>
+    return `${grab}<h2 id="sheet-title">Regl hangi gün başladı?</h2>
       <div class="seg"><button data-act="sheet-set" data-v="${todayIso}" aria-pressed="${v === todayIso}">Bugün</button><button data-act="sheet-set" data-v="${fromDayNum(today - 1)}" aria-pressed="${v === fromDayNum(today - 1)}">Dün</button></div>
       <label class="field">Tarih<input type="date" id="sheet-date" max="${todayIso}" value="${v}"></label>
       ${s.conflict ? `<div class="notice warn small">Bu gün, ${dm(toDayNum(s.conflict))} tarihli reglin hemen sonrası. Aynı reglin devamı olabilir. Yine de yeni regl olarak kaydedeyim mi?</div>` : ''}
@@ -430,39 +567,49 @@ function sheetHtml(s) {
       <button class="btn link" data-act="close">Vazgeç</button>`;
   }
   if (s.type === 'end') {
-    return `<h2 id="sheet-title">Regl hangi gün bitti?</h2>
+    return `${grab}<h2 id="sheet-title">Regl hangi gün bitti?</h2>
       <label class="field">Son kanama günü<input type="date" id="sheet-date" min="${s.start}" max="${todayIso}" value="${todayIso}"></label>
       <button class="btn primary big" data-act="save-end" data-start="${s.start}">Kaydet</button>
       <button class="btn link" data-act="close">Vazgeç</button>`;
   }
   if (s.type === 'day') {
     const n = s.n;
+    const iso = fromDayNum(n);
     const ps = analyzeCycles(state.periods).periods;
     const exact = ps.find((p) => p.s === n);
     const inside = ps.slice().reverse().find((p) => p.s < n && n <= (p.e !== null ? p.e : p.s + 9));
-    const parts = [`<h2 id="sheet-title">${F.wd.format(d2(n))}</h2>`];
+    const parts = [grab, `<h2 id="sheet-title" style="text-transform:capitalize">${F.wd.format(d2(n))}</h2>`];
     if (n > today) {
-      parts.push('<p class="small muted">Gelecek bir gün. Tahminler kayıtlarına göre kendiliğinden güncellenir.</p>');
-    } else if (exact) {
-      parts.push(`<p class="small muted">Bu gün bir regl başlangıcı kayıtlı${exact.e !== null ? `, ${dm(exact.e)} bitmiş` : ''}.</p>`);
-      parts.push(`<button class="btn" data-act="open-end" data-start="${exact.start}">${exact.e !== null ? 'Bitiş gününü değiştir' : 'Bitiş gününü gir'}</button>`);
-      parts.push(`<button class="btn danger" data-act="ask-delete" data-start="${exact.start}">Bu kaydı sil</button>`);
+      parts.push('<p class="small muted">Gelecek bir gün. Kayıt ancak o gün ya da sonrasında girilebilir.</p>');
     } else {
-      if (inside) parts.push(`<button class="btn" data-act="set-end" data-start="${inside.start}" data-n="${n}">Regl bu gün bitti</button>`);
-      parts.push(`<button class="btn kil" data-act="quick-start" data-n="${n}">Bu gün regl başladı</button>`);
+      parts.push(`<div class="log" style="padding:16px">${chipsHtml(iso, state.dayIdx.get(iso))}</div>`);
+      if (exact) {
+        parts.push(`<p class="small muted">Bu gün bir regl başlangıcı kayıtlı${exact.e !== null ? `, ${dm(exact.e)} bitmiş` : ''}.</p>`);
+        parts.push(`<div class="row"><button class="btn" style="flex:1" data-act="open-end" data-start="${exact.start}">${exact.e !== null ? 'Bitişi değiştir' : 'Bitiş gününü gir'}</button><button class="btn danger" data-act="ask-delete" data-start="${exact.start}">Sil</button></div>`);
+      } else {
+        const btns = [`<button class="btn kil" style="flex:1" data-act="quick-start" data-n="${n}">Bu gün regl başladı</button>`];
+        if (inside) btns.push(`<button class="btn" style="flex:1" data-act="set-end" data-start="${inside.start}" data-n="${n}">Regl bu gün bitti</button>`);
+        parts.push(`<div class="row">${btns.join('')}</div>`);
+      }
     }
     parts.push('<button class="btn link" data-act="close">Kapat</button>');
     return parts.join('');
   }
+  if (s.type === 'bleed-start') {
+    return `${grab}<h2 id="sheet-title">Regl başladı mı?</h2>
+      <p class="small muted">${dm(toDayNum(s.date))} için kanama girdin. Yeni bir regl başladıysa kaydedeyim, tahminler buna göre güncellensin.</p>
+      <button class="btn kil big" data-act="bleed-yes" data-date="${s.date}">Evet, regl başladı</button>
+      <button class="btn big" data-act="close">Hayır, ara kanama</button>`;
+  }
   if (s.type === 'delete') {
-    return `<h2 id="sheet-title">${dm(toDayNum(s.start))} kaydı silinsin mi?</h2>
-      <p class="small muted">Bu regl başlangıcı ve bitişi silinir. Tahmin buna göre yeniden hesaplanır.</p>
+    return `${grab}<h2 id="sheet-title">${dm(toDayNum(s.start))} kaydı silinsin mi?</h2>
+      <p class="small muted">Bu regl başlangıcı ve bitişi silinir. Günlük akıntı ve kanama kayıtları kalır. Tahmin yeniden hesaplanır.</p>
       <button class="btn kil big" data-act="do-delete" data-start="${s.start}">Sil</button>
       <button class="btn link" data-act="close">Vazgeç</button>`;
   }
   if (s.type === 'wipe') {
-    return `<h2 id="sheet-title">Tüm veriler silinsin mi?</h2>
-      <p class="small muted">Bütün regl kayıtların ve ayarların bu telefondan silinir. Geri alınamaz. Önce yedek almak isteyebilirsin.</p>
+    return `${grab}<h2 id="sheet-title">Tüm veriler silinsin mi?</h2>
+      <p class="small muted">Bütün regl kayıtların, günlük kayıtların ve ayarların bu telefondan silinir. Geri alınamaz. Önce yedek almak isteyebilirsin.</p>
       <button class="btn kil big" data-act="do-wipe">Hepsini sil</button>
       <button class="btn link" data-act="close">Vazgeç</button>`;
   }
@@ -472,12 +619,32 @@ function sheetHtml(s) {
 function renderSheet() {
   if (!state.sheet) { sheetRoot.innerHTML = ''; return; }
   sheetRoot.innerHTML = `<div class="sheet-bg" data-act="close-bg"><div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title">${sheetHtml(state.sheet)}</div></div>`;
-  const first = sheetRoot.querySelector('input, button');
-  if (first) first.focus();
+  const first = sheetRoot.querySelector('.sheet input, .sheet button');
+  if (first) first.focus({ preventScroll: true });
 }
+const openSheet = (s) => { state.sheet = s; renderSheet(); };
+const closeSheet = () => { state.sheet = null; renderSheet(); };
 
-function openSheet(s) { state.sheet = s; renderSheet(); }
-function closeSheet() { state.sheet = null; renderSheet(); }
+// ---------- service worker özeti ve rozet ----------
+
+// Service worker bildirim metnini bu özetten kurar. Özet cihazdan çıkmaz.
+async function syncSummary(r) {
+  const n = notifyCfg();
+  const summary = r.state === 'tamam'
+    ? { start: r.current.start, periodEnd: r.current.periodEnd, next: r.current.next, nextTo: r.current.nextTo, fertileFrom: r.current.fertileFrom, fertileTo: r.current.fertileTo, badge: state.settings.badge || 'gun', detail: !!n.detail }
+    : { badge: state.settings.badge || 'gun', detail: !!n.detail };
+  const key = JSON.stringify(summary);
+  if (key !== state.lastSummary) {
+    state.lastSummary = key;
+    await db.saveSummary(summary).catch(() => {});
+  }
+  if (!('setAppBadge' in navigator)) return;
+  try {
+    const mode = state.settings.badge || 'gun';
+    if (r.state !== 'tamam' || mode === 'kapali') await navigator.clearAppBadge();
+    else await navigator.setAppBadge(mode === 'kalan' ? Math.max(0, r.current.next - todayNum()) : r.cycleDay);
+  } catch { /* izin yoksa rozet görünmez */ }
+}
 
 // ---------- yönlendirme ----------
 
@@ -492,19 +659,40 @@ function render() {
     app.innerHTML = viewOnboarding();
     return;
   }
-  const r = predict(state.periods, todayNum(), coreSettings());
+  const r = runPrediction();
   const rt = route();
   renderNav(rt);
-  app.innerHTML = rt === 'takvim' ? viewCalendar(r) : rt === 'ayarlar' ? viewSettings() : viewHome(r);
+  app.innerHTML = rt === 'takvim' ? viewCalendar(r) : rt === 'ayarlar' ? viewSettings(r) : viewHome(r);
+  const strip = document.getElementById('strip');
+  const t = strip && strip.querySelector('.wd.today');
+  if (t) strip.scrollLeft = t.offsetLeft - strip.clientWidth / 2 + t.clientWidth / 2;
+  syncSummary(r);
 }
 
 // ---------- olaylar ----------
 
 function conflictFor(iso) {
   const n = toDayNum(iso);
-  const ps = analyzeCycles(state.periods).periods;
-  const near = ps.find((p) => p.s !== n && Math.abs(n - p.s) < 10);
+  const near = analyzeCycles(state.periods).periods.find((p) => p.s !== n && Math.abs(n - p.s) < 10);
   return near ? near.start : null;
+}
+
+async function addStart(iso) {
+  await db.savePeriod({ start: iso });
+  await load();
+}
+
+async function reportLogged(iso) {
+  if (iso !== fromDayNum(todayNum())) return;
+  const n = notifyCfg();
+  if (!n.enabled) return;
+  try {
+    await markLogged(n, iso);
+    if (n.pending) await saveSettings({ notify: { ...n, pending: null } });
+  } catch {
+    // Çevrimdışıysa sonra tekrar denenir
+    await saveSettings({ notify: { ...n, pending: iso } });
+  }
 }
 
 async function onAct(el, ev) {
@@ -512,41 +700,61 @@ async function onAct(el, ev) {
   const today = todayNum();
   switch (a) {
     case 'ob-next':
-      if (state.ob === 2 && state.obCycle) { state.settings.cycleLength = state.obCycle; }
+      if (state.ob === 2 && state.obCycle) state.settings.cycleLength = state.obCycle;
       state.ob += 1; render(); break;
-    case 'ob-cycle':
-      state.obCycle = Number(el.dataset.v); render(); break;
+    case 'ob-cycle': state.obCycle = Number(el.dataset.v); render(); break;
     case 'ob-finish': {
       const v = document.getElementById('ob-date').value;
       if (!v || toDayNum(v) > today) { toast('Geçerli bir gün seç.'); return; }
-      state.settings.onboarded = true;
-      await db.saveSettings(state.settings);
+      await saveSettings({ onboarded: true });
       await addStart(v);
       db.askPersistence();
       render(); break;
     }
     case 'ob-skip':
-      state.settings.onboarded = true;
-      await db.saveSettings(state.settings);
+      await saveSettings({ onboarded: true });
       db.askPersistence();
       render(); break;
-    case 'open-start':
-      openSheet({ type: 'start', value: el.dataset.preset || null }); break;
-    case 'sheet-set':
-      openSheet({ ...state.sheet, value: el.dataset.v, conflict: null }); break;
+
+    case 'log': {
+      const iso = el.dataset.date;
+      const field = el.dataset.f;
+      const v = Number(el.dataset.v);
+      const cur = { ...(state.dayIdx.get(iso) || { date: iso }) };
+      if (cur[field] === v) delete cur[field]; else cur[field] = v;
+      await db.saveDay(cur);
+      await load();
+      if (state.sheet && state.sheet.type === 'day') renderSheet();
+      render();
+      reportLogged(iso);
+      // Kanama girildi ama yakında bir regl başlangıcı yoksa sor
+      if (field === 'bleeding' && cur.bleeding >= 2) {
+        const n = toDayNum(iso);
+        const ps = analyzeCycles(state.periods).periods;
+        const covered = ps.some((p) => n >= p.s && n <= p.s + 9);
+        if (!covered) openSheet({ type: 'bleed-start', date: iso });
+      }
+      break;
+    }
+    case 'bleed-yes': await addStart(el.dataset.date); closeSheet(); render(); toast('Regl başlangıcı kaydedildi.'); break;
+
+    case 'open-start': openSheet({ type: 'start', value: el.dataset.preset || null }); break;
+    case 'sheet-set': openSheet({ ...state.sheet, value: el.dataset.v, conflict: null }); break;
     case 'save-start': {
       const v = document.getElementById('sheet-date').value;
       if (!v || toDayNum(v) > today) { toast('Gelecek bir gün seçilemez.'); return; }
       if (state.periods.some((p) => p.start === v)) { toast('Bu gün zaten kayıtlı.'); closeSheet(); return; }
       const c = conflictFor(v);
       if (c && state.sheet.conflict !== c) { openSheet({ type: 'start', value: v, conflict: c }); return; }
-      await addStart(v); closeSheet(); render(); toast('Kaydedildi.'); break;
+      await addStart(v); closeSheet(); render(); toast('Regl başlangıcı kaydedildi.');
+      reportLogged(v);
+      break;
     }
     case 'quick-start': {
       const v = fromDayNum(Number(el.dataset.n));
       const c = conflictFor(v);
       if (c) { openSheet({ type: 'start', value: v, conflict: c }); return; }
-      await addStart(v); closeSheet(); render(); toast('Kaydedildi.'); break;
+      await addStart(v); closeSheet(); render(); toast('Regl başlangıcı kaydedildi.'); break;
     }
     case 'open-end': {
       const start = el.dataset.start || state.periods.slice().sort((x, y) => (x.start < y.start ? 1 : -1))[0].start;
@@ -557,7 +765,7 @@ async function onAct(el, ev) {
       const v = a === 'set-end' ? fromDayNum(Number(el.dataset.n)) : document.getElementById('sheet-date').value;
       if (!v || v < start || toDayNum(v) > today) { toast('Bitiş, başlangıçtan önce ya da gelecekte olamaz.'); return; }
       const p = state.periods.find((x) => x.start === start);
-      await db.savePeriod({ ...p, end: v }); await load(); closeSheet(); render(); toast('Kaydedildi.'); break;
+      await db.savePeriod({ ...p, end: v }); await load(); closeSheet(); render(); toast('Regl bitişi kaydedildi.'); break;
     }
     case 'day': openSheet({ type: 'day', n: Number(el.dataset.n) }); break;
     case 'ask-delete': openSheet({ type: 'delete', start: el.dataset.start }); break;
@@ -573,6 +781,30 @@ async function onAct(el, ev) {
       if (m < 0) { m = 11; y--; } if (m > 11) { m = 0; y++; }
       state.calMonth = { y, m }; render(); break;
     }
+
+    case 'notify-on': {
+      // iOS: izin isteği dokunuşun hemen ardından, başka bir beklemeden önce gelmeli
+      const perm = await Notification.requestPermission();
+      if (perm !== 'granted') { toast('Bildirim izni verilmedi. Ayarlar > Bildirimler’den açabilirsin.'); return; }
+      try {
+        const cfg = await enablePush(notifyCfg());
+        await saveSettings({ notify: cfg });
+        render(); toast('Hatırlatmalar açıldı.');
+        if (state.dayIdx.has(fromDayNum(today))) reportLogged(fromDayNum(today));
+      } catch (e) { toast(e.message || 'Bildirimler açılamadı.'); }
+      break;
+    }
+    case 'notify-off': await saveSettings({ notify: await disablePush(notifyCfg()) }); render(); toast('Hatırlatmalar kapatıldı.'); break;
+    case 'notify-detail': await saveSettings({ notify: { ...notifyCfg(), detail: !notifyCfg().detail } }); render(); break;
+    case 'notify-count': {
+      const cfg = { ...notifyCfg(), count: Number(el.dataset.v) };
+      await saveSettings({ notify: cfg }); render();
+      updatePush(cfg).catch(() => toast('Sunucuya ulaşılamadı, sonra tekrar dener misin?'));
+      break;
+    }
+    case 'notify-test': testPush(notifyCfg()).then(() => toast('Gönderildi.')).catch(() => toast('Sunucuya ulaşılamadı.')); break;
+    case 'badge': await saveSettings({ badge: el.dataset.v }); render(); break;
+
     case 'export': {
       const data = await db.exportAll();
       const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
@@ -584,7 +816,11 @@ async function onAct(el, ev) {
       break;
     }
     case 'ask-wipe': openSheet({ type: 'wipe' }); break;
-    case 'do-wipe': await db.wipe(); await load(); state.ob = 1; state.obCycle = null; closeSheet(); location.hash = '#/'; render(); break;
+    case 'do-wipe': {
+      const n = notifyCfg();
+      if (n.enabled) await disablePush(n).catch(() => {});
+      await db.wipe(); await load(); state.ob = 1; state.obCycle = null; closeSheet(); location.hash = '#/'; render(); break;
+    }
     case 'close': closeSheet(); break;
     case 'close-bg': if (ev.target === el) closeSheet(); break;
   }
@@ -602,26 +838,34 @@ document.addEventListener('change', async (ev) => {
     const v = Number(el.value);
     const [lo, hi] = [Number(el.min), Number(el.max)];
     if (!Number.isFinite(v) || v < lo || v > hi) { toast(`${lo} ile ${hi} arasında bir değer gir.`); render(); return; }
-    state.settings[el.dataset.setting] = v;
-    await db.saveSettings(state.settings);
-    toast('Kaydedildi.');
+    await saveSettings({ [el.dataset.setting]: v });
+    render(); toast('Kaydedildi.');
+  }
+  if (el.dataset.nset) {
+    const val = el.dataset.nset === 'interval' ? Number(el.value) : el.value;
+    if (!val) return;
+    const cfg = { ...notifyCfg(), [el.dataset.nset]: val };
+    await saveSettings({ notify: cfg });
+    updatePush(cfg).then(() => toast('Kaydedildi.')).catch(() => toast('Sunucuya ulaşılamadı, sonra tekrar dener misin?'));
   }
   if (el.dataset.act === 'import' && el.files[0]) {
     try {
-      const data = JSON.parse(await el.files[0].text());
-      const n = await db.importAll(data);
-      await load(); render(); toast(`${n} kayıt yüklendi.`);
-    } catch (e) {
-      toast(e.message || 'Dosya okunamadı.');
-    }
+      const n = await db.importAll(JSON.parse(await el.files[0].text()));
+      await load(); render(); toast(`${n} regl kaydı yüklendi.`);
+    } catch (e) { toast(e.message || 'Dosya okunamadı.'); }
   }
 });
 
 sheetRoot.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') closeSheet(); });
 window.addEventListener('hashchange', () => { window.scrollTo(0, 0); render(); });
-
-// Gece yarısı geçince ya da uygulama arka plandan dönünce "bugün" değişmiş olabilir.
-document.addEventListener('visibilitychange', () => { if (!document.hidden) render(); });
+// Uygulama arka plandan dönünce gün değişmiş olabilir. Bekleyen "kayıt girildi" bildirimi de tekrar denenir.
+document.addEventListener('visibilitychange', async () => {
+  if (document.hidden) return;
+  await load();
+  render();
+  const n = notifyCfg();
+  if (n.pending) reportLogged(n.pending);
+});
 
 await load();
 render();

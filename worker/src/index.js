@@ -1,0 +1,177 @@
+// Evre bildirim sunucusu (Cloudflare Worker)
+//
+// Bildiği tek şeyler: push aboneliği, saat dilimi, hatırlatma saatleri ve "bugün kayıt girildi mi".
+// Döngü ve sağlık verisi buraya hiç gelmez. Bildirim metnini telefondaki service worker yazar.
+//
+// KV anahtarları:
+//   vapid          { publicKey, privateJwk }   ilk istekte üretilir
+//   sub:<id>       { tokenHash, subscription, tz, times, logged, sent: { date, ks } }
+
+import { generateVapid, sendPush } from './webpush.js';
+
+const SUBJECT = 'https://evre-bm1.pages.dev';
+const ORIGINS = new Set(['https://evre-bm1.pages.dev', 'http://localhost:8765']);
+// Sadece bilinen push servislerine istek atılır (başka adreslere istek attırılamasın diye).
+const PUSH_HOSTS = [/(^|\.)push\.apple\.com$/, /^fcm\.googleapis\.com$/, /(^|\.)push\.services\.mozilla\.com$/, /\.notify\.windows\.com$/];
+const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
+const ID = /^[A-Za-z0-9_-]{8,64}$/;
+// Cron gecikse bile hatırlatma bu pencere içinde gönderilir (dakika).
+const WINDOW = 25;
+
+const json = (data, status = 200, origin) => new Response(JSON.stringify(data), {
+  status,
+  headers: { 'content-type': 'application/json', ...cors(origin) },
+});
+function cors(origin) {
+  return origin && ORIGINS.has(origin)
+    ? { 'access-control-allow-origin': origin, 'access-control-allow-methods': 'GET, POST, OPTIONS', 'access-control-allow-headers': 'content-type', 'access-control-max-age': '86400', vary: 'origin' }
+    : {};
+}
+
+async function sha256(s) {
+  const h = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)));
+  return [...h].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function getVapid(env) {
+  let v = await env.EVRE_KV.get('vapid', 'json');
+  if (!v) {
+    v = await generateVapid();
+    await env.EVRE_KV.put('vapid', JSON.stringify(v));
+  }
+  return v;
+}
+
+function validSubscription(s) {
+  if (!s || typeof s.endpoint !== 'string' || !s.keys || typeof s.keys.p256dh !== 'string' || typeof s.keys.auth !== 'string') return false;
+  let u;
+  try { u = new URL(s.endpoint); } catch { return false; }
+  return u.protocol === 'https:' && PUSH_HOSTS.some((re) => re.test(u.hostname)) && s.keys.p256dh.length < 200 && s.keys.auth.length < 64;
+}
+
+function validTz(tz) {
+  try { new Intl.DateTimeFormat('en-US', { timeZone: tz }); return typeof tz === 'string' && tz.length < 64; } catch { return false; }
+}
+
+async function authed(env, body) {
+  if (!body || !ID.test(body.id || '') || typeof body.token !== 'string') return null;
+  const rec = await env.EVRE_KV.get(`sub:${body.id}`, 'json');
+  if (!rec || rec.tokenHash !== await sha256(body.token)) return null;
+  return rec;
+}
+
+// Saat dilimine göre yerel tarih ve gece yarısından beri geçen dakika
+export function localNow(tz, now = new Date()) {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(now).map((p) => [p.type, p.value]));
+  return { date: `${parts.year}-${parts.month}-${parts.day}`, minutes: Number(parts.hour) * 60 + Number(parts.minute) };
+}
+
+// Hangi hatırlatma şimdi gönderilmeli? Yoksa null. Kaçırılanlar atlanır, sadece en son vadesi gelen gider.
+export function dueReminder(rec, now = new Date()) {
+  const { date, minutes } = localNow(rec.tz, now);
+  if (rec.logged === date) return null;
+  const sent = rec.sent && rec.sent.date === date ? rec.sent.ks : [];
+  let due = null;
+  rec.times.forEach((t, i) => {
+    const [h, m] = t.split(':').map(Number);
+    const at = h * 60 + m;
+    if (minutes >= at && minutes < at + WINDOW && !sent.includes(i)) due = i;
+  });
+  if (due === null) return null;
+  const ks = [...new Set([...sent, ...rec.times.map((_, i) => i).filter((i) => i <= due)])];
+  return { date, k: due + 1, n: rec.times.length, ks };
+}
+
+async function deliver(env, id, rec, payload) {
+  const vapid = await getVapid(env);
+  const res = await sendPush(rec.subscription, payload, vapid, SUBJECT);
+  if (res.status === 404 || res.status === 410) {
+    await env.EVRE_KV.delete(`sub:${id}`);
+    return 'silindi';
+  }
+  return res.status;
+}
+
+async function runReminders(env, now = new Date()) {
+  let cursor;
+  do {
+    const page = await env.EVRE_KV.list({ prefix: 'sub:', cursor });
+    for (const key of page.keys) {
+      const rec = await env.EVRE_KV.get(key.name, 'json');
+      if (!rec) continue;
+      const due = dueReminder(rec, now);
+      if (!due) continue;
+      await env.EVRE_KV.put(key.name, JSON.stringify({ ...rec, sent: { date: due.date, ks: due.ks } }));
+      try {
+        await deliver(env, key.name.slice(4), rec, { kind: 'reminder', k: due.k, n: due.n });
+      } catch (e) {
+        console.log('push hatası', e && e.message);
+      }
+    }
+    cursor = page.list_complete ? undefined : page.cursor;
+  } while (cursor);
+}
+
+export default {
+  async fetch(req, env) {
+    const url = new URL(req.url);
+    const origin = req.headers.get('origin');
+    if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors(origin) });
+
+    if (req.method === 'GET' && url.pathname === '/api/vapid') {
+      return json({ publicKey: (await getVapid(env)).publicKey }, 200, origin);
+    }
+    if (req.method !== 'POST') return json({ error: 'bulunamadı' }, 404, origin);
+
+    let body;
+    try { body = await req.json(); } catch { return json({ error: 'geçersiz istek' }, 400, origin); }
+
+    if (url.pathname === '/api/subscribe') {
+      if (!ID.test(body.id || '') || typeof body.token !== 'string' || body.token.length < 16 || body.token.length > 64) return json({ error: 'kimlik' }, 400, origin);
+      if (!validSubscription(body.subscription)) return json({ error: 'abonelik' }, 400, origin);
+      if (!validTz(body.tz)) return json({ error: 'saat dilimi' }, 400, origin);
+      const times = Array.isArray(body.times) ? body.times.filter((t) => TIME.test(t)).slice(0, 4) : [];
+      if (!times.length) return json({ error: 'saatler' }, 400, origin);
+      const key = `sub:${body.id}`;
+      const existing = await env.EVRE_KV.get(key, 'json');
+      const tokenHash = await sha256(body.token);
+      if (existing && existing.tokenHash !== tokenHash) return json({ error: 'yetki' }, 403, origin);
+      const s = body.subscription;
+      await env.EVRE_KV.put(key, JSON.stringify({
+        ...(existing || {}),
+        tokenHash,
+        subscription: { endpoint: s.endpoint, keys: { p256dh: s.keys.p256dh, auth: s.keys.auth } },
+        tz: body.tz,
+        times,
+      }));
+      return json({ ok: true }, 200, origin);
+    }
+
+    const rec = await authed(env, body);
+    if (!rec) return json({ error: 'yetki' }, 403, origin);
+    const key = `sub:${body.id}`;
+
+    if (url.pathname === '/api/logged') {
+      if (!DATE.test(body.date || '')) return json({ error: 'tarih' }, 400, origin);
+      await env.EVRE_KV.put(key, JSON.stringify({ ...rec, logged: body.date }));
+      return json({ ok: true }, 200, origin);
+    }
+    if (url.pathname === '/api/unsubscribe') {
+      await env.EVRE_KV.delete(key);
+      return json({ ok: true }, 200, origin);
+    }
+    if (url.pathname === '/api/test') {
+      const nowMs = Date.now();
+      if (rec.lastTest && nowMs - rec.lastTest < 30000) return json({ error: 'çok sık' }, 429, origin);
+      await env.EVRE_KV.put(key, JSON.stringify({ ...rec, lastTest: nowMs }));
+      const status = await deliver(env, body.id, rec, { kind: 'test' });
+      return json({ ok: true, status }, 200, origin);
+    }
+    return json({ error: 'bulunamadı' }, 404, origin);
+  },
+
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(runReminders(env, new Date(event.scheduledTime)));
+  },
+};

@@ -1,4 +1,4 @@
-# Evre 0.1
+# Evre 0.2
 
 Döngü takibi. Veriler sadece telefonda (IndexedDB) durur, hiçbir sunucuya gitmez.
 
@@ -10,7 +10,9 @@ Döngü takibi. Veriler sadece telefonda (IndexedDB) durur, hiçbir sunucuya git
 | `db.js` | Cihaz içi kayıt, yedek alma ve yükleme |
 | `app.js` | Ekranlar: kurulum, Bugün, Takvim, Ayarlar |
 | `styles.css` | Tasarımdaki renkler ve bileşenler |
-| `sw.js` | Uygulamanın internetsiz açılması |
+| `sw.js` | İnternetsiz açılma, bildirim metni ve simge rozeti |
+| `notify.js`, `config.js` | Bildirim aboneliği ve sunucu adresi |
+| `worker/` | Bildirim sunucusu (Cloudflare Worker, cron, Web Push) |
 | `test/core.test.mjs` | Tahmin motoru testleri |
 
 ## Bilgisayarda çalıştırma
@@ -41,8 +43,25 @@ Yeni sürüm yayınlarken `sw.js` içindeki `VERSION` değerini artır, yoksa te
 - Doğurgan pencere = yumurtlamadan 5 gün önce ile 1 gün sonrası.
 - Güven: 6+ döngü ve sapma ≤2 ise yüksek, 3+ döngü ve sapma ≤4 ise orta, diğer durumlarda düşük. Sadece takvime dayalı yumurtlama tahmini her zaman düşük güvenlidir.
 
+## Akıntı ile doruk gün
+
+- Akıntı skorları: 0 kuru, 1 yapışkan, 2 kremsi, 3 yumurta akı gibi.
+- Doruk gün: yumurta akı kıvamının görüldüğü son gün. Sonraki 5 gün içinde daha düşük skorlu 3 kayıt gelince doğrulanır (Billings "doruk + 3").
+- Doğrulanan doruk gün yumurtlama kabul edilir, sonraki regl = doruk + luteal süre.
+- İki döngüde doruk gün doğrulanınca luteal süre kişisel değere geçer.
+
+## Bildirim sunucusu
+
+Sunucu sadece push aboneliğini, saat dilimini, hatırlatma saatlerini ve "bugün kayıt girildi mi" bilgisini tutar.
+Bildirim metnini telefondaki service worker yazar. Kurulum:
+
+1. Cloudflare panelinde Storage & databases > Workers KV > "evre-bildirim" adlı KV oluştur, kimliğini `worker/wrangler.toml` içine yaz.
+2. Workers & Pages > Create > Import a repository > bu repo. Root directory `worker`, deploy komutu `npx wrangler deploy`.
+3. Worker adresini `config.js` içindeki `API_BASE`'e yaz.
+
+Testler: `cd worker && npm install && npm test`
+
 ## Sonraki adımlar
 
-1. Günlük kayıt: sıcaklık, LH, akıntı, belirtiler
-2. Sıcaklıkla yumurtlama doğrulama ve kişisel luteal süre
-3. Partner paylaşımı (uçtan uca şifreli, kapalı başlar)
+1. Bildirim sunucusunu yayına al
+2. Partner paylaşımı (uçtan uca şifreli, kapalı başlar)

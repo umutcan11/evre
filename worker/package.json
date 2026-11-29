@@ -1,0 +1,7 @@
+{
+  "name": "evre-bildirim",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "node --test test/*.test.mjs" },
+  "devDependencies": { "http_ece": "^1.2.0" }
+}

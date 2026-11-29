@@ -1,0 +1,13 @@
+# Evre bildirim sunucusu
+name = "evre-bildirim"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+
+# Her 5 dakikada bir vadesi gelen hatırlatmaları gönderir
+[triggers]
+crons = ["*/5 * * * *"]
+
+# Cloudflare panelinde "evre-bildirim" adlı bir KV oluşturup kimliğini buraya yaz
+[[kv_namespaces]]
+binding = "EVRE_KV"
+id = "KV_KIMLIGI_BURAYA"

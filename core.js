@@ -132,11 +132,62 @@ function cycleWindow(startNum, length, half, cfg, periodLen) {
   };
 }
 
+// ---------- akıntı (servikal mukus) ----------
+
+// Skorlar: 0 kuru, 1 yapışkan, 2 kremsi, 3 yumurta akı gibi (kaygan, esnek).
+// Östrojen yükseldikçe skor artar. Yumurtlamadan sonra progesteron akıntıyı aniden keser.
+export const MUCUS_LABELS = ['Kuru', 'Yapışkan', 'Kremsi', 'Yumurta akı gibi'];
+export const BLEEDING_LABELS = ['Yok', 'Lekelenme', 'Hafif', 'Orta', 'Yoğun'];
+
+export function dayMap(days) {
+  const m = new Map();
+  for (const d of days || []) if (d && typeof d.date === 'string') m.set(toDayNum(d.date), d);
+  return m;
+}
+
+// Doruk gün: [from, to] aralığında "yumurta akı" skorunun görüldüğü son gün.
+// Doğrulama: doruktan sonraki 5 gün içinde, daha düşük skorlu en az 3 kayıt (Billings "doruk + 3" kuralı).
+// Doruk gün yumurtlamaya çok yakındır: ortalama 0,3 gün sonrasına denk gelir (Hilgers ve ark. 1978).
+export function findPeak(map, from, to) {
+  let day = null;
+  for (let n = from; n <= to; n++) {
+    const d = map.get(n);
+    if (d && d.mucus === 3) day = n;
+  }
+  if (day === null) return null;
+  let lower = 0;
+  for (let n = day + 1; n <= Math.min(to, day + 5); n++) {
+    const d = map.get(n);
+    if (d && typeof d.mucus === 'number' && d.mucus < 3) lower++;
+  }
+  return { day, confirmed: lower >= 3 };
+}
+
+// ---------- tahmin ----------
+
 // settings: kullanıcının girdiği tipik döngü gibi değerler. Bilinmeyenler DEFAULTS'tan gelir.
-export function predict(periods, today, settings = {}) {
+// days: [{ date, mucus?: 0-3, bleeding?: 0-4 }] günlük kayıtlar. Verilmezse sadece takvim kullanılır.
+export function predict(periods, today, settings = {}, days = []) {
   const cfg = { ...DEFAULTS, ...settings };
   const { periods: ps, cycles } = analyzeCycles(periods);
   if (!ps.length) return { state: 'bos' };
+  const map = dayMap(days);
+
+  // Geçmiş döngülerde doğrulanmış doruk gün varsa luteal süre ölçülür.
+  for (let i = 0; i < cycles.length; i++) {
+    const pk = findPeak(map, ps[i].s, ps[i + 1].s - 1);
+    if (pk && pk.confirmed) {
+      cycles[i].peak = fromDayNum(pk.day);
+      const lut = ps[i + 1].s - pk.day;
+      if (lut >= 7 && lut <= 19) cycles[i].luteal = lut;
+    }
+  }
+  const luteals = cycles.filter((c) => c.luteal).map((c) => c.luteal).slice(-cfg.maxCycles);
+  // Tek bir ölçüm gürültülü olabilir. Kişisel değere en az 2 döngüden sonra geçilir.
+  const learned = luteals.length >= 2;
+  const luteal = learned ? Math.round(median(luteals)) : cfg.lutealLength;
+  const lutealSd = learned && luteals.length >= 3 ? Math.max(1, stdev(luteals)) : cfg.lutealSd;
+  const lcfg = { ...cfg, lutealLength: luteal, lutealSd };
 
   const usedLengths = cycles.filter((c) => c.used).map((c) => c.length).slice(-cfg.maxCycles);
   const n = usedLengths.length;
@@ -153,9 +204,48 @@ export function predict(periods, today, settings = {}) {
   const periodLen = ended.length ? Math.round(median(ended)) : cfg.periodLength;
 
   const last = ps[ps.length - 1];
-  const w = cycleWindow(last.s, length, half, cfg, periodLen);
-  const cycleDay = today - last.s + 1;
+  let w = cycleWindow(last.s, length, half, lcfg, periodLen);
+  let confidence = confidenceLabel(n, sd);
+  let ovulationSource = 'takvim';
+  let ovulationConfidence = 'dusuk';
 
+  // Bu döngüde akıntı sinyalleri
+  const peak = today >= last.s ? findPeak(map, last.s, today) : null;
+  let firstWet = null;
+  for (let k = last.s; k <= today; k++) {
+    const d = map.get(k);
+    if (d && d.mucus >= 2) { firstWet = k; break; }
+  }
+
+  if (peak && peak.confirmed) {
+    // Sinyal sıralaması: doğrulanmış doruk gün takvim tahmininin yerine geçer.
+    const lHalf = clamp(Math.round(lutealSd), 1, 3);
+    const next = peak.day + luteal;
+    w = {
+      ...w,
+      next,
+      nextFrom: next - lHalf,
+      nextTo: next + lHalf,
+      ovulation: peak.day,
+      ovulationHalf: 1,
+      fertileFrom: Math.min(peak.day - 5, firstWet ?? Infinity),
+      fertileTo: peak.day + 1,
+    };
+    ovulationSource = 'akinti';
+    ovulationConfidence = 'orta';
+    confidence = learned && lutealSd <= 1.5 ? 'yuksek' : 'orta';
+  } else if (firstWet !== null && firstWet < w.fertileFrom) {
+    // Akıntı takvimden önce başladıysa doğurgan pencere de erken açılır.
+    w = { ...w, fertileFrom: firstWet };
+  }
+
+  const todayLog = map.get(today);
+  // Henüz doğrulanmamış ama gözlenen doğurgan akıntı: bugün kremsi ya da yumurta akı, veya son 3 günde doruk adayı.
+  const fertileSign = !(peak && peak.confirmed) && (
+    (todayLog && todayLog.mucus >= 2) || (peak && !peak.confirmed && today - peak.day <= 3)
+  );
+
+  const cycleDay = today - last.s + 1;
   let phase;
   if (today < last.s) phase = 'gelecek';
   else if (today <= w.periodEnd) phase = 'regl';
@@ -170,7 +260,7 @@ export function predict(periods, today, settings = {}) {
   const upcoming = [];
   let s = w.next;
   for (let k = 0; k < 3; k++) {
-    upcoming.push(cycleWindow(s, length, half + k, cfg, periodLen));
+    upcoming.push(cycleWindow(s, length, half + k, lcfg, periodLen));
     s += length;
   }
 
@@ -181,18 +271,21 @@ export function predict(periods, today, settings = {}) {
     cycleLength: length,
     periodLength: periodLen,
     phase,
-    inFertile: today >= w.fertileFrom && today <= w.fertileTo,
+    inFertile: (today >= w.fertileFrom && today <= w.fertileTo) || !!fertileSign,
+    fertileSign: !!fertileSign,
     lateDays,
     withinRange: today <= w.nextTo,
     missingSuspected,
     current: w,
     upcoming,
+    peak: peak ? { date: fromDayNum(peak.day), confirmed: peak.confirmed } : null,
+    luteal: { days: luteal, learned, samples: luteals.length },
     stats: {
       usedCycles: n,
       stdev: sd,
-      confidence: confidenceLabel(n, sd),
-      // Sadece takvimle yapılan yumurtlama tahmini her zaman düşük güvenlidir.
-      ovulationConfidence: 'dusuk',
+      confidence,
+      ovulationConfidence,
+      ovulationSource,
     },
     cycles,
   };

@@ -1,0 +1,133 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import ece from 'http_ece';
+import { encryptPayload, generateVapid, vapidHeader, b64u, fromB64u } from '../src/webpush.js';
+import worker, { dueReminder, localNow } from '../src/index.js';
+
+// Tarayıcı tarafı (iPhone) gibi davranan anahtarlar
+function userAgentKeys() {
+  const ecdh = crypto.createECDH('prime256v1');
+  ecdh.generateKeys();
+  const auth = crypto.randomBytes(16);
+  return { ecdh, p256dh: b64u(ecdh.getPublicKey()), auth: b64u(auth), authBuf: auth };
+}
+
+test('şifrelenen içerik RFC 8291 alıcısı tarafından çözülüyor', async () => {
+  const ua = userAgentKeys();
+  const msg = JSON.stringify({ kind: 'reminder', k: 2, n: 4 });
+  const body = await encryptPayload(msg, ua.p256dh, ua.auth);
+  const plain = ece.decrypt(Buffer.from(body), {
+    version: 'aes128gcm',
+    privateKey: ua.ecdh,
+    authSecret: ua.authBuf,
+  });
+  assert.equal(plain.toString(), msg);
+  assert.equal(body[20], 65); // keyid uzunluğu = gönderenin açık anahtarı
+});
+
+test('VAPID imzası doğrulanıyor ve alanlar doğru', async () => {
+  const vapid = await generateVapid();
+  const h = await vapidHeader('https://web.push.apple.com/abc', vapid, 'https://evre-bm1.pages.dev', 1_800_000_000_000);
+  const [, t, k] = h.match(/^vapid t=([^,]+), k=(.+)$/);
+  assert.equal(k, vapid.publicKey);
+  const [hd, cl, sig] = t.split('.');
+  const claims = JSON.parse(Buffer.from(fromB64u(cl)).toString());
+  assert.equal(claims.aud, 'https://web.push.apple.com');
+  assert.equal(claims.sub, 'https://evre-bm1.pages.dev');
+  assert.equal(claims.exp, 1_800_000_000 + 12 * 3600);
+  const pub = crypto.createPublicKey({ key: { kty: 'EC', crv: 'P-256', x: vapid.privateJwk.x, y: vapid.privateJwk.y }, format: 'jwk' });
+  const ok = crypto.verify('sha256', Buffer.from(`${hd}.${cl}`), { key: pub, dsaEncoding: 'ieee-p1363' }, Buffer.from(fromB64u(sig)));
+  assert.equal(ok, true);
+});
+
+test('yerel saat İstanbul için doğru', () => {
+  const r = localNow('Europe/Istanbul', new Date('2026-11-29T17:05:00Z'));
+  assert.deepEqual(r, { date: '2026-11-29', minutes: 20 * 60 + 5 });
+});
+
+const rec = (extra = {}) => ({ tz: 'Europe/Istanbul', times: ['20:00', '21:00', '22:00', '23:00'], ...extra });
+const at = (hhmm) => new Date(`2026-11-29T${hhmm}:00+03:00`);
+
+test('hatırlatma sırası: kayıt girilmezse 4 kez', () => {
+  let r = rec();
+  const sent = [];
+  for (const t of ['19:55', '20:00', '20:05', '21:00', '21:20', '22:00', '23:00', '23:30']) {
+    const d = dueReminder(r, at(t));
+    if (d) { sent.push(`${t}#${d.k}`); r = { ...r, sent: { date: d.date, ks: d.ks } }; }
+  }
+  assert.deepEqual(sent, ['20:00#1', '21:00#2', '22:00#3', '23:00#4']);
+});
+
+test('kayıt girilince kalan hatırlatmalar gitmiyor', () => {
+  const r = rec({ logged: '2026-11-29', sent: { date: '2026-11-29', ks: [0] } });
+  assert.equal(dueReminder(r, at('21:00')), null);
+  // Ertesi gün yeniden başlar
+  assert.equal(dueReminder(r, new Date('2026-11-30T20:00:00+03:00')).k, 1);
+});
+
+test('cron gecikirse kaçırılanlar atlanıp sadece sonuncusu gidiyor', () => {
+  const d = dueReminder(rec({ times: ['20:00', '20:10'] }), at('20:12'));
+  assert.equal(d.k, 2);
+  assert.deepEqual(d.ks.sort(), [0, 1]);
+});
+
+// ---------- uç noktalar (sahte KV ile) ----------
+
+function fakeEnv() {
+  const store = new Map();
+  return {
+    store,
+    EVRE_KV: {
+      async get(k, type) { const v = store.get(k); return v === undefined ? null : type === 'json' ? JSON.parse(v) : v; },
+      async put(k, v) { store.set(k, v); },
+      async delete(k) { store.delete(k); },
+      async list({ prefix }) { return { keys: [...store.keys()].filter((k) => k.startsWith(prefix)).map((name) => ({ name })), list_complete: true }; },
+    },
+  };
+}
+const call = (env, path, body, method = 'POST') => worker.fetch(new Request(`https://w.example${path}`, {
+  method, headers: { 'content-type': 'application/json', origin: 'https://evre-bm1.pages.dev' }, body: body ? JSON.stringify(body) : undefined,
+}), env);
+
+test('abonelik, kayıt bildirimi ve yetki', async () => {
+  const env = fakeEnv();
+  const ua = userAgentKeys();
+  const sub = { endpoint: 'https://web.push.apple.com/QAbc', keys: { p256dh: ua.p256dh, auth: ua.auth } };
+  const v = await call(env, '/api/vapid', null, 'GET');
+  assert.equal(v.headers.get('access-control-allow-origin'), 'https://evre-bm1.pages.dev');
+  assert.equal(fromB64u((await v.json()).publicKey).length, 65);
+
+  const base = { id: 'abcdefgh12345678', token: 'tok-tok-tok-tok-tok-123' };
+  assert.equal((await call(env, '/api/subscribe', { ...base, subscription: sub, tz: 'Europe/Istanbul', times: ['20:00'] })).status, 200);
+  const stored = JSON.parse(env.store.get('sub:abcdefgh12345678'));
+  assert.notEqual(stored.tokenHash, base.token); // jeton düz saklanmıyor
+
+  // Başka bir adres kabul edilmiyor
+  assert.equal((await call(env, '/api/subscribe', { ...base, id: 'zzzzzzzz12345678', subscription: { ...sub, endpoint: 'https://evil.example/x' }, tz: 'Europe/Istanbul', times: ['20:00'] })).status, 400);
+  // Yanlış jeton
+  assert.equal((await call(env, '/api/logged', { ...base, token: 'yanlis-yanlis-yanlis', date: '2026-11-29' })).status, 403);
+  assert.equal((await call(env, '/api/logged', { ...base, date: '2026-11-29' })).status, 200);
+  assert.equal(JSON.parse(env.store.get('sub:abcdefgh12345678')).logged, '2026-11-29');
+  assert.equal((await call(env, '/api/unsubscribe', base)).status, 200);
+  assert.equal(env.store.has('sub:abcdefgh12345678'), false);
+});
+
+test('cron vadesi gelen aboneye şifreli push gönderiyor', async () => {
+  const env = fakeEnv();
+  const ua = userAgentKeys();
+  env.store.set('sub:abcdefgh12345678', JSON.stringify({ tokenHash: 'x', subscription: { endpoint: 'https://web.push.apple.com/QAbc', keys: { p256dh: ua.p256dh, auth: ua.auth } }, tz: 'Europe/Istanbul', times: ['20:00', '21:00'] }));
+  const calls = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => { calls.push({ url, init }); return new Response(null, { status: 201 }); };
+  try {
+    const waits = [];
+    await worker.scheduled({ scheduledTime: at('21:02').getTime() }, env, { waitUntil: (p) => waits.push(p) });
+    await Promise.all(waits);
+  } finally { globalThis.fetch = realFetch; }
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].init.headers['Content-Encoding'], 'aes128gcm');
+  const plain = ece.decrypt(Buffer.from(calls[0].init.body), { version: 'aes128gcm', privateKey: ua.ecdh, authSecret: ua.authBuf });
+  assert.deepEqual(JSON.parse(plain.toString()), { kind: 'reminder', k: 2, n: 2 });
+  assert.deepEqual(JSON.parse(env.store.get('sub:abcdefgh12345678')).sent.ks.sort(), [0, 1]);
+});
