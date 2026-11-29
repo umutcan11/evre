@@ -4,7 +4,7 @@
 //    Ne yazılacağına burada, telefondaki veriye bakarak karar verilir.
 // Yeni sürüm yayınlarken VERSION'ı artır.
 
-const VERSION = 'evre-v0.2.1';
+const VERSION = 'evre-v0.2.2';
 const APP_FILES = [
   './', './index.html', './styles.css', './app.js', './core.js', './db.js', './notify.js', './config.js',
   './manifest.webmanifest', './icons/icon.svg', './icons/apple-touch-icon.png', './icons/icon-192.png', './icons/icon-512.png',
@@ -39,8 +39,14 @@ self.addEventListener('fetch', (e) => {
     return;
   }
   if (url.origin !== location.origin) return;
+  // Önce ağ: güncellemeler hemen gelsin. İnternet yoksa önbellekteki sürüm açılır.
   e.respondWith(
-    caches.match(e.request).then((hit) => hit || fetch(e.request).catch(() => (e.request.mode === 'navigate' ? caches.match('./index.html') : undefined))),
+    fetch(e.request)
+      .then((res) => {
+        if (res.ok) { const copy = res.clone(); caches.open(VERSION).then((c) => c.put(e.request, copy)); }
+        return res;
+      })
+      .catch(async () => (await caches.match(e.request, { ignoreSearch: true })) || (e.request.mode === 'navigate' ? caches.match('./index.html') : Response.error())),
   );
 });
 

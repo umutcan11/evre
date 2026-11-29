@@ -867,9 +867,19 @@ document.addEventListener('visibilitychange', async () => {
   if (n.pending) reportLogged(n.pending);
 });
 
+document.addEventListener('evre-db-blocked', () => {
+  app.innerHTML = `${topBar(todayNum())}<div class="notice warn">Evre’nin eski bir sürümü başka bir pencerede açık. O pencereyi kapatınca bu sayfa kendiliğinden açılacak.</div>`;
+});
+
 await load();
 render();
 
 if ('serviceWorker' in navigator && location.protocol === 'https:') {
+  // Yeni sürüm devreye girince sayfayı bir kez yenile. İlk kurulumda yenileme yapma.
+  const hadController = !!navigator.serviceWorker.controller;
+  let reloaded = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (hadController && !reloaded) { reloaded = true; location.reload(); }
+  });
   navigator.serviceWorker.register('./sw.js').catch(() => {});
 }

@@ -22,8 +22,15 @@ export function openDb() {
       if (!db.objectStoreNames.contains('settings')) db.createObjectStore('settings');
       if (!db.objectStoreNames.contains('days')) db.createObjectStore('days', { keyPath: 'date' });
     };
-    req.onsuccess = () => resolve(req.result);
+    req.onsuccess = () => {
+      const db = req.result;
+      // Yeni bir sürüm veritabanını yükseltmek isterse bu bağlantı kapanır, yoksa yükseltme bekler.
+      db.onversionchange = () => { db.close(); location.reload(); };
+      resolve(db);
+    };
     req.onerror = () => reject(req.error);
+    // Eski sürüm başka bir pencerede açıksa yükseltme bekler. Kullanıcıya söyle.
+    req.onblocked = () => document.dispatchEvent(new CustomEvent('evre-db-blocked'));
   });
   return dbPromise;
 }
