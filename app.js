@@ -4,7 +4,7 @@ import { DEFAULT_NOTIFY, pushSupported, isStandalone, serverReady, enablePush, u
 
 // ---------- durum ----------
 
-const state = { periods: [], days: [], dayIdx: new Map(), settings: {}, calMonth: null, sheet: null, ob: 1, obCycle: null, lastSummary: '' };
+const state = { periods: [], days: [], dayIdx: new Map(), settings: {}, calMonth: null, sheet: null, ob: 1, obCycle: null, lastSummary: '', showAllLogs: false };
 
 const app = document.getElementById('app');
 const nav = document.getElementById('nav');
@@ -89,15 +89,34 @@ async function saveSettings(patch) {
   await db.saveSettings(state.settings);
 }
 
-function toast(msg) {
+// undo verilirse yanında "Geri al" düğmesi çıkar ve 6 saniye durur
+function toast(msg, undo) {
   document.querySelectorAll('.toast').forEach((t) => t.remove());
   const t = document.createElement('div');
   t.className = 'toast';
   t.setAttribute('role', 'status');
-  t.textContent = msg;
+  const span = document.createElement('span');
+  span.textContent = msg;
+  t.appendChild(span);
+  if (undo) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = 'Geri al';
+    b.onclick = async () => {
+      t.remove();
+      try { await undo(); await load(); closeSheet(); render(); toast('Geri alındı.'); } catch (e) { console.error(e); toast('Geri alınamadı.'); }
+    };
+    t.appendChild(b);
+  }
   document.body.appendChild(t);
-  setTimeout(() => t.remove(), 2600);
+  setTimeout(() => t.remove(), undo ? 6000 : 2600);
 }
+
+// Bir regl kaydını eski haline döndürmek için
+const restorePeriod = (prev, currentStart) => async () => {
+  if (currentStart && currentStart !== (prev && prev.start)) await db.deletePeriod(currentStart);
+  if (prev) await db.savePeriod(prev);
+};
 
 const runPrediction = () => predict(state.periods, todayNum(), coreSettings(), state.days);
 
@@ -314,7 +333,8 @@ function chipsHtml(iso, log) {
   const b = BLEEDING_LABELS.map((l, i) => `<button class="chip-btn bleed" data-act="log" data-f="bleeding" data-v="${i}" data-date="${iso}" aria-pressed="${bleed === i}">${ICON.bleed[i]}<span>${l}</span></button>`).join('');
   return `<div class="log-group"><h3>Akıntı</h3><div class="chips c4" role="group" aria-label="Akıntı">${m}</div>
       <span class="xs muted">Gün içinde gördüğün en kaygan kıvamı seç. Doruk günü bulmak için en önemli bilgi bu.</span></div>
-    <div class="log-group"><h3>Kanama</h3><div class="chips c5" role="group" aria-label="Kanama">${b}</div></div>`;
+    <div class="log-group"><h3>Kanama</h3><div class="chips c5" role="group" aria-label="Kanama">${b}</div>
+      <span class="xs muted">Yanlış seçtiysen doğrusuna dokun. Seçili olana tekrar dokunursan kaldırılır.</span></div>`;
 }
 
 function logHtml(today) {
@@ -472,12 +492,12 @@ function viewCalendar(r) {
   const maxLen = Math.max(35, ...cyc.map((c) => c.length), ok ? r.cycleDay : 0);
   const rows = [];
   if (ok) {
-    rows.push(`<div class="hist-row"><span class="when">${shortStart(ps[ps.length - 1].start, today)}</span><div class="bar"><i style="width:${(r.cycleDay / maxLen) * 100}%;background:repeating-linear-gradient(135deg,var(--lavanta) 0 3px,transparent 3px 7px)"></i></div><span class="len muted" style="font-weight:600">şu an</span></div>`);
+    rows.push(`<button class="hist-row" data-act="edit-period" data-start="${ps[ps.length - 1].start}" aria-label="Son regl kaydını düzenle"><span class="when">${shortStart(ps[ps.length - 1].start, today)}</span><div class="bar"><i style="width:${(r.cycleDay / maxLen) * 100}%;background:repeating-linear-gradient(135deg,var(--lavanta) 0 3px,transparent 3px 7px)"></i></div><span class="len muted" style="font-weight:600">şu an</span></button>`);
   }
   cyc.slice().reverse().forEach((c) => {
     const color = c.used ? (c.status === 'ok' ? 'var(--lavanta)' : 'var(--amber)') : '#C9C4DC';
     const extra = c.peak ? `<span class="xs muted" style="display:block">doruk ${dms(toDayNum(c.peak))}${c.luteal ? `, luteal ${c.luteal} gün` : ''}</span>` : '';
-    rows.push(`<div class="hist-row"><span class="when">${shortStart(c.start, today)}${extra}</span><div class="bar"><i style="width:${(c.length / maxLen) * 100}%;background:${color}"></i></div><span class="len">${c.length} gün</span></div>`);
+    rows.push(`<button class="hist-row" data-act="edit-period" data-start="${c.start}" aria-label="${dm(toDayNum(c.start))} başlayan regl kaydını düzenle"><span class="when">${shortStart(c.start, today)}${extra}</span><div class="bar"><i style="width:${(c.length / maxLen) * 100}%;background:${color}"></i></div><span class="len">${c.length} gün</span></button>`);
     if (!c.used && STATUS[c.status]) {
       const idx = ps.findIndex((p) => p.start === c.start);
       const nextStart = ps[idx + 1] && ps[idx + 1].start;
@@ -506,7 +526,26 @@ function viewCalendar(r) {
     </div>
     <p class="xs muted" style="margin-top:-14px;padding:0 6px">Bir güne dokunarak o günün akıntı ve kanama kaydını girebilir, regl başlangıcı ekleyebilirsin.</p>
     <section class="section"><div class="row between"><h2>Geçmiş döngüler</h2>${ok && r.stats.usedCycles ? `<span class="xs muted">ortası ${r.cycleLength} gün</span>` : ''}</div>
-      <div class="hist">${rows.length ? rows.join('') : '<p class="small muted" style="padding:12px 0">İki regl girince ilk döngü burada görünür.</p>'}</div></section>`;
+      <p class="xs muted" style="margin-top:-4px">Bir satıra dokunarak o reglin başlangıç ve bitiş tarihini düzeltebilirsin.</p>
+      <div class="hist">${rows.length ? rows.join('') : '<p class="small muted" style="padding:12px 0">İki regl girince ilk döngü burada görünür.</p>'}</div></section>
+    ${logListHtml(today)}`;
+}
+
+function logListHtml(today) {
+  const all = state.days.slice().sort((a, b) => (a.date < b.date ? 1 : -1));
+  const shown = state.showAllLogs ? all : all.slice(0, 14);
+  const tag = (cls, t) => `<span class="pill-s ${cls}">${t}</span>`;
+  const rows = shown.map((d) => {
+    const n = toDayNum(d.date);
+    const tags = [];
+    if (typeof d.mucus === 'number') tags.push(tag('t-m', `Akıntı: ${MUCUS_LABELS[d.mucus].toLowerCase()}`));
+    if (typeof d.bleeding === 'number') tags.push(tag('t-b', `Kanama: ${BLEEDING_LABELS[d.bleeding].toLowerCase()}`));
+    return `<button class="log-row" data-act="day" data-n="${n}" aria-label="${dm(n)} kaydını düzenle"><span class="when">${n === today ? 'Bugün' : shortStart(d.date, today)}</span><span class="tags">${tags.join('')}</span><span class="chev" aria-hidden="true">›</span></button>`;
+  });
+  const more = all.length > shown.length ? `<button class="btn link" data-act="more-logs">${all.length - shown.length} kayıt daha göster</button>` : '';
+  return `<section class="section" aria-labelledby="ll-h"><h2 id="ll-h">Günlük kayıtlar</h2>
+    <p class="xs muted" style="margin-top:-4px">Düzeltmek için bir güne dokun. Takvimde de herhangi bir güne dokunarak kayıt ekleyip değiştirebilirsin.</p>
+    <div class="hist">${rows.length ? rows.join('') : '<p class="small muted" style="padding:12px 0">Henüz günlük kayıt yok.</p>'}</div>${more}</section>`;
 }
 
 function viewSettings(r) {
@@ -583,17 +622,30 @@ function sheetHtml(s) {
       parts.push('<p class="small muted">Gelecek bir gün. Kayıt ancak o gün ya da sonrasında girilebilir.</p>');
     } else {
       parts.push(`<div class="log" style="padding:16px">${chipsHtml(iso, state.dayIdx.get(iso))}</div>`);
+      if (state.dayIdx.has(iso)) parts.push(`<button class="btn link" style="align-self:flex-start;margin-top:-8px" data-act="clear-day" data-date="${iso}">Bu günün kaydını temizle</button>`);
       if (exact) {
         parts.push(`<p class="small muted">Bu gün bir regl başlangıcı kayıtlı${exact.e !== null ? `, ${dm(exact.e)} bitmiş` : ''}.</p>`);
-        parts.push(`<div class="row"><button class="btn" style="flex:1" data-act="open-end" data-start="${exact.start}">${exact.e !== null ? 'Bitişi değiştir' : 'Bitiş gününü gir'}</button><button class="btn danger" data-act="ask-delete" data-start="${exact.start}">Sil</button></div>`);
+        parts.push(`<button class="btn" data-act="edit-period" data-start="${exact.start}">Regl kaydını düzenle</button>`);
       } else {
         const btns = [`<button class="btn kil" style="flex:1" data-act="quick-start" data-n="${n}">Bu gün regl başladı</button>`];
         if (inside) btns.push(`<button class="btn" style="flex:1" data-act="set-end" data-start="${inside.start}" data-n="${n}">Regl bu gün bitti</button>`);
         parts.push(`<div class="row">${btns.join('')}</div>`);
+        if (inside) parts.push(`<button class="btn" data-act="edit-period" data-start="${inside.start}">${dm(inside.s)} reglinin kaydını düzenle</button>`);
       }
     }
     parts.push('<button class="btn link" data-act="close">Kapat</button>');
     return parts.join('');
+  }
+  if (s.type === 'period') {
+    const p = state.periods.find((x) => x.start === s.start);
+    if (!p) return `${grab}<p class="small muted">Bu kayıt artık yok.</p><button class="btn link" data-act="close">Kapat</button>`;
+    return `${grab}<h2 id="sheet-title">Regl kaydı</h2>
+      <p class="small muted">Tarihleri değiştirebilir ya da kaydı silebilirsin. Tahminler hemen yeniden hesaplanır.</p>
+      <label class="field">Başlangıç günü<input type="date" id="pe-start" max="${todayIso}" value="${p.start}"></label>
+      <label class="field">Bitiş günü (son kanama günü)<input type="date" id="pe-end" min="${p.start}" max="${todayIso}" value="${p.end || ''}"></label>
+      <span class="xs muted" style="margin-top:-8px">Bitiş boş kalabilir. Boşsa ${DEFAULTS.periodLength} gün sürdüğü varsayılır.</span>
+      <button class="btn primary big" data-act="save-period" data-start="${p.start}">Kaydet</button>
+      <div class="row"><button class="btn danger" style="flex:1" data-act="ask-delete" data-start="${p.start}">Kaydı sil</button><button class="btn" style="flex:1" data-act="close">Vazgeç</button></div>`;
   }
   if (s.type === 'bleed-start') {
     return `${grab}<h2 id="sheet-title">Regl başladı mı?</h2>
@@ -619,8 +671,9 @@ function sheetHtml(s) {
 function renderSheet() {
   if (!state.sheet) { sheetRoot.innerHTML = ''; return; }
   sheetRoot.innerHTML = `<div class="sheet-bg" data-act="close-bg"><div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title">${sheetHtml(state.sheet)}</div></div>`;
-  const first = sheetRoot.querySelector('.sheet input, .sheet button');
-  if (first) first.focus({ preventScroll: true });
+  // Başlığa odaklan: iOS'ta tarih alanına odaklanmak seçiciyi kendiliğinden açıyor
+  const title = sheetRoot.querySelector('#sheet-title');
+  if (title) { title.setAttribute('tabindex', '-1'); title.focus({ preventScroll: true }); }
 }
 const openSheet = (s) => { state.sheet = s; renderSheet(); };
 const closeSheet = () => { state.sheet = null; renderSheet(); };
@@ -720,9 +773,12 @@ async function onAct(el, ev) {
       const iso = el.dataset.date;
       const field = el.dataset.f;
       const v = Number(el.dataset.v);
-      const cur = { ...(state.dayIdx.get(iso) || { date: iso }) };
+      const prevLog = state.dayIdx.get(iso) ? { ...state.dayIdx.get(iso) } : null;
+      const cur = { ...(prevLog || { date: iso }) };
       if (cur[field] === v) delete cur[field]; else cur[field] = v;
       await db.saveDay(cur);
+      const label = field === 'mucus' ? 'Akıntı' : 'Kanama';
+      toast(typeof cur[field] === 'number' ? `${label} kaydedildi.` : `${label} kaldırıldı.`, () => db.saveDay(prevLog || { date: iso }));
       await load();
       if (state.sheet && state.sheet.type === 'day') renderSheet();
       render();
@@ -736,7 +792,33 @@ async function onAct(el, ev) {
       }
       break;
     }
-    case 'bleed-yes': await addStart(el.dataset.date); closeSheet(); render(); toast('Regl başlangıcı kaydedildi.'); break;
+    case 'bleed-yes': await addStart(el.dataset.date); closeSheet(); render(); toast('Regl başlangıcı kaydedildi.', restorePeriod(null, el.dataset.date)); break;
+    case 'clear-day': {
+      const prevLog = state.dayIdx.get(el.dataset.date);
+      await db.saveDay({ date: el.dataset.date }); await load(); renderSheet(); render();
+      toast('Günün kaydı temizlendi.', () => db.saveDay(prevLog));
+      break;
+    }
+    case 'more-logs': state.showAllLogs = true; render(); break;
+    case 'edit-period': openSheet({ type: 'period', start: el.dataset.start }); break;
+    case 'save-period': {
+      const oldStart = el.dataset.start;
+      const prev = state.periods.find((x) => x.start === oldStart);
+      const start = document.getElementById('pe-start').value;
+      const end = document.getElementById('pe-end').value;
+      if (!start || toDayNum(start) > today) { toast('Başlangıç geçerli bir gün olmalı, gelecek olamaz.'); return; }
+      if (end && (end < start || toDayNum(end) > today)) { toast('Bitiş, başlangıçtan önce ya da gelecekte olamaz.'); return; }
+      if (end && toDayNum(end) - toDayNum(start) > 14) { toast('Bir regl 15 günden uzun olamaz. Tarihleri kontrol eder misin?'); return; }
+      if (start !== oldStart && state.periods.some((x) => x.start === start)) { toast('Bu günde zaten bir regl kaydı var.'); return; }
+      const next = { start };
+      if (end) next.end = end;
+      if (prev && prev.confirmed) next.confirmed = true;
+      if (start !== oldStart) await db.deletePeriod(oldStart);
+      await db.savePeriod(next);
+      await load(); closeSheet(); render();
+      toast('Regl kaydı güncellendi.', restorePeriod(prev, start));
+      break;
+    }
 
     case 'open-start': openSheet({ type: 'start', value: el.dataset.preset || null }); break;
     case 'sheet-set': openSheet({ ...state.sheet, value: el.dataset.v, conflict: null }); break;
@@ -746,7 +828,7 @@ async function onAct(el, ev) {
       if (state.periods.some((p) => p.start === v)) { toast('Bu gün zaten kayıtlı.'); closeSheet(); return; }
       const c = conflictFor(v);
       if (c && state.sheet.conflict !== c) { openSheet({ type: 'start', value: v, conflict: c }); return; }
-      await addStart(v); closeSheet(); render(); toast('Regl başlangıcı kaydedildi.');
+      await addStart(v); closeSheet(); render(); toast('Regl başlangıcı kaydedildi.', restorePeriod(null, v));
       reportLogged(v);
       break;
     }
@@ -754,7 +836,7 @@ async function onAct(el, ev) {
       const v = fromDayNum(Number(el.dataset.n));
       const c = conflictFor(v);
       if (c) { openSheet({ type: 'start', value: v, conflict: c }); return; }
-      await addStart(v); closeSheet(); render(); toast('Regl başlangıcı kaydedildi.'); break;
+      await addStart(v); closeSheet(); render(); toast('Regl başlangıcı kaydedildi.', restorePeriod(null, v)); break;
     }
     case 'open-end': {
       const start = el.dataset.start || state.periods.slice().sort((x, y) => (x.start < y.start ? 1 : -1))[0].start;
@@ -765,11 +847,16 @@ async function onAct(el, ev) {
       const v = a === 'set-end' ? fromDayNum(Number(el.dataset.n)) : document.getElementById('sheet-date').value;
       if (!v || v < start || toDayNum(v) > today) { toast('Bitiş, başlangıçtan önce ya da gelecekte olamaz.'); return; }
       const p = state.periods.find((x) => x.start === start);
-      await db.savePeriod({ ...p, end: v }); await load(); closeSheet(); render(); toast('Regl bitişi kaydedildi.'); break;
+      await db.savePeriod({ ...p, end: v }); await load(); closeSheet(); render(); toast('Regl bitişi kaydedildi.', restorePeriod(p, start)); break;
     }
     case 'day': openSheet({ type: 'day', n: Number(el.dataset.n) }); break;
     case 'ask-delete': openSheet({ type: 'delete', start: el.dataset.start }); break;
-    case 'do-delete': await db.deletePeriod(el.dataset.start); await load(); closeSheet(); render(); toast('Silindi.'); break;
+    case 'do-delete': {
+      const prev = state.periods.find((x) => x.start === el.dataset.start);
+      await db.deletePeriod(el.dataset.start); await load(); closeSheet(); render();
+      toast('Regl kaydı silindi.', restorePeriod(prev, null));
+      break;
+    }
     case 'confirm': case 'unconfirm': {
       const p = state.periods.find((x) => x.start === el.dataset.start);
       const next = { ...p };

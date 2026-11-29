@@ -191,6 +191,16 @@ h3 { font-size: 16px; }
 .hist { border-radius: 26px; background: var(--yuzey); padding: 8px 18px; }
 .hist-row { display: flex; align-items: center; gap: 10px; padding: 11px 0; border-bottom: 1px solid var(--cizgi); font-size: 14px; }
 .hist-row:last-child { border-bottom: none; }
+button.hist-row, .log-row { width: 100%; background: none; border: none; border-bottom: 1px solid var(--cizgi); text-align: left; cursor: pointer; color: inherit; }
+.log-row { display: flex; align-items: center; gap: 10px; padding: 12px 0; font-size: 14px; min-height: 52px; }
+.log-row:last-child { border-bottom: none; }
+.log-row .when { width: 66px; color: var(--ikincil); flex: none; }
+.log-row .tags { flex: 1; display: flex; flex-wrap: wrap; gap: 6px; }
+.log-row .chev { color: var(--ikincil); font-size: 20px; }
+.pill-s { padding: 4px 9px; border-radius: 999px; font-size: 12.5px; font-weight: 600; }
+.pill-s.t-m { background: var(--deniz-acik); color: var(--deniz); }
+.pill-s.t-b { background: var(--kil-acik); color: var(--kil); }
+button.hist-row:focus-visible, .log-row:focus-visible { outline: 3px solid var(--lavanta); outline-offset: 2px; border-radius: 8px; }
 .hist-row .when { width: 66px; color: var(--ikincil); }
 .hist-row .bar { flex: 1; height: 10px; border-radius: 5px; background: var(--yuzey-2); overflow: hidden; }
 .hist-row .bar i { display: block; height: 10px; border-radius: 5px; }
@@ -224,7 +234,10 @@ h3 { font-size: 16px; }
 .welcome { min-height: calc(100dvh - 120px); justify-content: center; }
 .welcome .hero { padding-bottom: 28px; }
 
-.toast { position: fixed; left: 50%; bottom: calc(env(safe-area-inset-bottom) + 92px); transform: translateX(-50%); background: var(--murekkep); color: var(--zemin); padding: 12px 16px; border-radius: 14px; font-size: 14px; z-index: 30; max-width: 90%; }
+.toast { position: fixed; left: 50%; bottom: calc(env(safe-area-inset-bottom) + 92px); transform: translateX(-50%); background: var(--murekkep); color: var(--zemin); padding: 8px 8px 8px 16px; min-height: 48px; border-radius: 16px; font-size: 14px; z-index: 30; width: max-content; max-width: 92%; display: flex; align-items: center; gap: 12px; }
+.toast span { padding: 4px 0; }
+.toast button { min-height: 40px; padding: 0 14px; border-radius: 11px; border: none; background: var(--ay); color: #2A2340; font-weight: 700; cursor: pointer; }
+.toast:not(:has(button)) { padding-right: 16px; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
 @media (prefers-reduced-motion: reduce) {
