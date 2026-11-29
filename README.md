@@ -24,6 +24,10 @@ Sonra tarayıcıda `http://localhost:8765` adresini aç.
 
 Testler için: `npm test` (Node 20 ya da üstü).
 
+## Adres
+
+https://umutcan11.github.io/evre/ (GitHub Pages, main dalı, kök klasör). Her push'ta kendiliğinden güncellenir.
+
 ## Telefona kurma
 
 Service worker ve "Ana Ekrana Ekle" için HTTPS gerekir. En kolayı Cloudflare Pages:
