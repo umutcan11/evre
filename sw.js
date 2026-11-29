@@ -4,9 +4,9 @@
 //    Ne yazılacağına burada, telefondaki veriye bakarak karar verilir.
 // Yeni sürüm yayınlarken VERSION'ı artır.
 
-const VERSION = 'evre-v0.4.0';
+const VERSION = 'evre-v0.5.0';
 const APP_FILES = [
-  './', './index.html', './styles.css', './app.js', './core.js', './db.js', './notify.js', './config.js', './changelog.js', './cloud.js',
+  './', './index.html', './styles.css', './app.js', './core.js', './db.js', './notify.js', './config.js', './changelog.js', './cloud.js', './biz.js', './seal.js',
   './manifest.webmanifest', './icons/evre-180.png', './icons/evre-192.png', './icons/evre-512.png',
 ];
 const FONT_CACHE = 'evre-fonts';
@@ -94,6 +94,7 @@ async function compose(data) {
   const detail = s && s.detail;
   let body;
   if (data.kind === 'update') return { title: 'Evre güncellendi', body: data.text ? String(data.text).slice(0, 120) : 'Yeni sürümde neler değiştiğini görmek için aç.' };
+  if (data.kind === 'note') return { title: 'Evre', body: 'Yeni bir notun var.', url: './#/biz' };
   if (data.kind === 'test') body = 'Bildirimler çalışıyor.';
   else if (logged) body = 'Bugünkü kaydın tamam.';
   else body = REMINDERS[Math.min(REMINDERS.length - 1, Math.max(0, (data.k || 1) - 1))];
@@ -116,12 +117,12 @@ self.addEventListener('push', (e) => {
   e.waitUntil(
     compose(data)
       .catch(() => ({ title: 'Evre', body: REMINDERS[0] }))
-      .then(({ title, body }) => self.registration.showNotification(title, {
+      .then(({ title, body, url }) => self.registration.showNotification(title, {
         body,
-        tag: 'evre-gunluk',
+        tag: url ? 'evre-not' : 'evre-gunluk',
         icon: './icons/evre-192.png',
         badge: './icons/evre-192.png',
-        data: { url: './' },
+        data: { url: url || './' },
       })),
   );
 });
@@ -130,8 +131,10 @@ self.addEventListener('notificationclick', (e) => {
   e.notification.close();
   e.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((cs) => {
+      const url = (e.notification.data && e.notification.data.url) || './';
       const c = cs.find((x) => 'focus' in x);
-      return c ? c.focus() : self.clients.openWindow('./');
+      if (c) { if ('navigate' in c && url !== './') c.navigate(url).catch(() => {}); return c.focus(); }
+      return self.clients.openWindow(url);
     }),
   );
 });

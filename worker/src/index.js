@@ -139,6 +139,71 @@ async function runReminders(env, now = new Date()) {
   } while (cursor);
 }
 
+const SHARE_ID = /^[A-Za-z0-9_-]{16,32}$/;
+const SHARE_TTL = 120 * 24 * 3600;
+const validBox = (b, max) => b && typeof b.n === 'string' && b.n.length <= 20 && typeof b.ct === 'string' && b.ct.length <= max;
+
+async function share(env, action, body, origin) {
+  if (!SHARE_ID.test(body.id || '')) return json({ error: 'kimlik' }, 400, origin);
+  const key = `sh:${body.id}`;
+  const save = (rec) => env.EVRE_KV.put(key, JSON.stringify(rec), { expirationTtl: SHARE_TTL });
+
+  if (action === 'open') {
+    if (typeof body.ownerToken !== 'string' || typeof body.partnerToken !== 'string' || body.ownerToken.length < 16 || body.partnerToken.length < 16) return json({ error: 'jeton' }, 400, origin);
+    const ownerHash = await sha256(body.ownerToken);
+    const existing = await env.EVRE_KV.get(key, 'json');
+    if (existing && existing.ownerHash !== ownerHash) return json({ error: 'dolu' }, 409, origin);
+    if (!existing) await save({ ownerHash, partnerHash: await sha256(body.partnerToken), summary: null, notes: [], subs: {}, created: Date.now() });
+    return json({ ok: true }, 200, origin);
+  }
+
+  const rec = await env.EVRE_KV.get(key, 'json');
+  if (!rec) return json({ error: 'kapalı' }, 404, origin);
+  const h = typeof body.token === 'string' ? await sha256(body.token) : '';
+  const role = h === rec.ownerHash ? 'o' : h === rec.partnerHash ? 'p' : null;
+  if (!role) return json({ error: 'yetki' }, 403, origin);
+
+  if (action === 'get') {
+    if (role === 'p' && !rec.joinedAt) { rec.joinedAt = Date.now(); await save(rec); }
+    return json({ role, summary: rec.summary, notes: rec.notes, joinedAt: rec.joinedAt || null }, 200, origin);
+  }
+  if (action === 'put') {
+    if (role !== 'o' || !validBox(body.box, 20000)) return json({ error: 'geçersiz' }, 400, origin);
+    rec.summary = { n: body.box.n, ct: body.box.ct, at: Date.now() };
+    await save(rec);
+    return json({ ok: true }, 200, origin);
+  }
+  if (action === 'note') {
+    if (!validBox(body.box, 4000)) return json({ error: 'geçersiz' }, 400, origin);
+    rec.notes = [...(rec.notes || []), { from: role, n: body.box.n, ct: body.box.ct, at: Date.now() }].slice(-40);
+    await save(rec);
+    const other = rec.subs && rec.subs[role === 'o' ? 'p' : 'o'];
+    if (other) {
+      const sub = await env.EVRE_KV.get(`sub:${other}`, 'json');
+      if (sub) { try { await deliver(env, other, sub, { kind: 'note' }); } catch (e) { console.log('not bildirimi', e && e.message); } }
+    }
+    return json({ ok: true }, 200, origin);
+  }
+  if (action === 'link') {
+    // Bu cihazın bildirim aboneliğini kanala bağla, böylece karşı taraf not yazınca haber gelir
+    const sub = await authed(env, { id: body.subId, token: body.subToken });
+    if (!sub) return json({ error: 'abonelik' }, 403, origin);
+    rec.subs = { ...(rec.subs || {}), [role]: body.subId };
+    await save(rec);
+    return json({ ok: true }, 200, origin);
+  }
+  if (action === 'leave') {
+    if (role === 'p') { rec.subs = { ...(rec.subs || {}), p: undefined }; rec.joinedAt = null; await save(rec); }
+    return json({ ok: true }, 200, origin);
+  }
+  if (action === 'close') {
+    if (role !== 'o') return json({ error: 'yetki' }, 403, origin);
+    await env.EVRE_KV.delete(key);
+    return json({ ok: true }, 200, origin);
+  }
+  return json({ error: 'bulunamadı' }, 404, origin);
+}
+
 export default {
   async fetch(req, env) {
     const url = new URL(req.url);
@@ -158,7 +223,7 @@ export default {
       if (!validSubscription(body.subscription)) return json({ error: 'abonelik' }, 400, origin);
       if (!validTz(body.tz)) return json({ error: 'saat dilimi' }, 400, origin);
       const times = Array.isArray(body.times) ? body.times.filter((t) => TIME.test(t)).slice(0, 4) : [];
-      if (!times.length) return json({ error: 'saatler' }, 400, origin);
+      // Partner modunda hatırlatma yok: saat listesi boş olabilir (sadece not ve güncelleme bildirimleri)
       const key = `sub:${body.id}`;
       const existing = await env.EVRE_KV.get(key, 'json');
       const tokenHash = await sha256(body.token);
@@ -173,6 +238,9 @@ export default {
       }));
       return json({ ok: true }, 200, origin);
     }
+
+    // ---------- Biz: partner paylaşımı ve notlar (içerik şifreli, anahtar sunucuya gelmez) ----------
+    if (url.pathname.startsWith('/api/share/')) return share(env, url.pathname.slice(11), body, origin);
 
     // ---------- şifreli yedek: sunucu içeriği okuyamaz ----------
     if (url.pathname.startsWith('/api/backup/')) {

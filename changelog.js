@@ -2,9 +2,20 @@
 // Yeni sürüm: VERSION'ı artır, listenin başına bir kayıt ekle.
 // notify: true olan sürümler bildirimi açık telefonlara bir kez "Evre güncellendi" bildirimi olarak gider.
 
-export const VERSION = '0.4.0';
+export const VERSION = '0.5.0';
 
 export const CHANGES = [
+  {
+    v: '0.5.0',
+    notify: true,
+    title: 'Biz: partner paylaşımı ve notlar',
+    items: [
+      'Biz sekmesinden paylaşımı açıp partnerine davet bağlantısı gönderebilirsin.',
+      'Neyin görüneceğini sen seçersin: tahmin, evre, doğurgan pencere, günlük kayıt.',
+      'Birbirinize destek notu yazabilirsiniz. Not gelince bildirim düşer.',
+      'Her şey uçtan uca şifreli. Paylaşımı kapatınca sunucudaki her şey silinir.',
+    ],
+  },
   {
     v: '0.4.0',
     notify: true,

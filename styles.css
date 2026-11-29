@@ -264,3 +264,17 @@ button.hist-row:focus-visible, .log-row:focus-visible { outline: 3px solid var(-
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
 #sheet-title:focus { outline: none; }
+
+/* Biz */
+.ndot { position: absolute; top: 9px; right: 12px; width: 8px; height: 8px; border-radius: 50%; background: var(--kil); }
+.nav a { position: relative; }
+.nav a { padding: 0 13px; }
+.notes { display: flex; flex-direction: column; gap: 8px; }
+.bubble { max-width: 82%; padding: 10px 14px; border-radius: 18px; display: flex; flex-direction: column; gap: 4px; }
+.bubble p { font-size: 15px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.bubble .xs { opacity: .75; }
+.bubble.me { align-self: flex-end; background: var(--gece); color: #fff; border-bottom-right-radius: 6px; }
+.bubble.them { align-self: flex-start; background: var(--yuzey); border-bottom-left-radius: 6px; }
+.note-box { display: flex; gap: 8px; align-items: flex-end; }
+.note-box textarea { flex: 1; border-radius: 16px; border: 1px solid var(--cizgi); background: var(--yuzey); padding: 12px 14px; font-size: 15px; resize: none; min-height: 48px; }
+.text-in { height: 44px; border-radius: 12px; border: 1px solid var(--cizgi); background: var(--yuzey-2); padding: 0 12px; font-size: 16px; width: 150px; }

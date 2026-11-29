@@ -164,3 +164,40 @@ test('yedek: koy, al, sil', async () => {
   assert.equal((await call(env, '/api/backup/delete', { k })).status, 200);
   assert.equal((await call(env, '/api/backup/get', { k })).status, 404);
 });
+
+test('Biz: kanal aç, özet koy, iki taraf not yazsın, kapat', async () => {
+  const env = fakeEnv();
+  const id = 'kanal-kimligi-1234';
+  const o = { id, token: 'sahip-jetonu-1234567890' };
+  const p = { id, token: 'partner-jetonu-123456789' };
+  assert.equal((await call(env, '/api/share/open', { id, ownerToken: o.token, partnerToken: p.token })).status, 200);
+  assert.equal((await call(env, '/api/share/open', { id, ownerToken: 'baskasi-baskasi-123', partnerToken: 'x'.repeat(20) })).status, 409);
+  assert.equal((await call(env, '/api/share/put', { ...p, box: { n: 'a', ct: 'b' } })).status, 400); // partner yazamaz
+  assert.equal((await call(env, '/api/share/put', { ...o, box: { n: 'nonce', ct: 'sifreli' } })).status, 200);
+  const g = await (await call(env, '/api/share/get', p)).json();
+  assert.equal(g.role, 'p');
+  assert.equal(g.summary.ct, 'sifreli');
+  assert.ok(g.joinedAt);
+  assert.equal((await call(env, '/api/share/get', { id, token: 'yanlis-yanlis-yanlis' })).status, 403);
+
+  // Sahibin bildirim aboneliğini bağla, partner not yazınca push gitsin
+  const ua = userAgentKeys();
+  await call(env, '/api/subscribe', { id: 'sahipcihaz123456', token: 'cihaz-jetonu-1234567', subscription: { endpoint: 'https://web.push.apple.com/X', keys: { p256dh: ua.p256dh, auth: ua.auth } }, tz: 'Europe/Istanbul', times: [] });
+  assert.equal((await call(env, '/api/share/link', { ...o, subId: 'sahipcihaz123456', subToken: 'cihaz-jetonu-1234567' })).status, 200);
+  const calls = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => { calls.push(init); return new Response(null, { status: 201 }); };
+  try {
+    assert.equal((await call(env, '/api/share/note', { ...p, box: { n: 'n1', ct: 'not1' } })).status, 200);
+  } finally { globalThis.fetch = realFetch; }
+  assert.equal(calls.length, 1);
+  const pushed = JSON.parse(ece.decrypt(Buffer.from(calls[0].body), { version: 'aes128gcm', privateKey: ua.ecdh, authSecret: ua.authBuf }).toString());
+  assert.deepEqual(pushed, { kind: 'note' });
+  const g2 = await (await call(env, '/api/share/get', o)).json();
+  assert.equal(g2.notes.length, 1);
+  assert.equal(g2.notes[0].from, 'p');
+
+  assert.equal((await call(env, '/api/share/close', p)).status, 403);
+  assert.equal((await call(env, '/api/share/close', o)).status, 200);
+  assert.equal((await call(env, '/api/share/get', p)).status, 404);
+});
