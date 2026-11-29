@@ -4,10 +4,10 @@
 //    Ne yazılacağına burada, telefondaki veriye bakarak karar verilir.
 // Yeni sürüm yayınlarken VERSION'ı artır.
 
-const VERSION = 'evre-v0.2.2';
+const VERSION = 'evre-v0.2.3';
 const APP_FILES = [
   './', './index.html', './styles.css', './app.js', './core.js', './db.js', './notify.js', './config.js',
-  './manifest.webmanifest', './icons/icon.svg', './icons/apple-touch-icon.png', './icons/icon-192.png', './icons/icon-512.png',
+  './manifest.webmanifest', './icons/icon.svg', './icons/evre-180.png', './icons/evre-192.png', './icons/evre-512.png',
 ];
 const FONT_CACHE = 'evre-fonts';
 
@@ -118,8 +118,8 @@ self.addEventListener('push', (e) => {
       .then(({ title, body }) => self.registration.showNotification(title, {
         body,
         tag: 'evre-gunluk',
-        icon: './icons/icon-192.png',
-        badge: './icons/icon-192.png',
+        icon: './icons/evre-192.png',
+        badge: './icons/evre-192.png',
         data: { url: './' },
       })),
   );
