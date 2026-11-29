@@ -87,7 +87,7 @@ function fakeEnv() {
   };
 }
 const call = (env, path, body, method = 'POST') => worker.fetch(new Request(`https://w.example${path}`, {
-  method, headers: { 'content-type': 'application/json', origin: 'https://evre-bm1.pages.dev' }, body: body ? JSON.stringify(body) : undefined,
+  method, headers: { 'content-type': 'application/json', origin: 'https://umutcan11.github.io' }, body: body ? JSON.stringify(body) : undefined,
 }), env);
 
 test('abonelik, kayıt bildirimi ve yetki', async () => {
@@ -95,7 +95,7 @@ test('abonelik, kayıt bildirimi ve yetki', async () => {
   const ua = userAgentKeys();
   const sub = { endpoint: 'https://web.push.apple.com/QAbc', keys: { p256dh: ua.p256dh, auth: ua.auth } };
   const v = await call(env, '/api/vapid', null, 'GET');
-  assert.equal(v.headers.get('access-control-allow-origin'), 'https://evre-bm1.pages.dev');
+  assert.equal(v.headers.get('access-control-allow-origin'), 'https://umutcan11.github.io');
   assert.equal(fromB64u((await v.json()).publicKey).length, 65);
 
   const base = { id: 'abcdefgh12345678', token: 'tok-tok-tok-tok-tok-123' };

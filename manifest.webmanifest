@@ -3,29 +3,30 @@
   "short_name": "Evre",
   "description": "Döngü takibi. Veriler sadece cihazda.",
   "lang": "tr",
-  "start_url": "/",
-  "scope": "/",
+  "start_url": "./",
+  "scope": "./",
   "display": "standalone",
   "background_color": "#211C47",
   "theme_color": "#F1F0F6",
   "icons": [
     {
-      "src": "/icons/evre-192.png?v=2",
+      "src": "icons/evre-192.png?v=2",
       "sizes": "192x192",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "/icons/evre-512.png?v=2",
+      "src": "icons/evre-512.png?v=2",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "/icons/evre-maskable-512.png?v=2",
+      "src": "icons/evre-maskable-512.png?v=2",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "maskable"
     }
-  ]
+  ],
+  "id": "./"
 }
