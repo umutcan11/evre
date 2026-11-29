@@ -4,9 +4,9 @@
 //    Ne yazılacağına burada, telefondaki veriye bakarak karar verilir.
 // Yeni sürüm yayınlarken VERSION'ı artır.
 
-const VERSION = 'evre-v0.2.6';
+const VERSION = 'evre-v0.3.0';
 const APP_FILES = [
-  './', './index.html', './styles.css', './app.js', './core.js', './db.js', './notify.js', './config.js',
+  './', './index.html', './styles.css', './app.js', './core.js', './db.js', './notify.js', './config.js', './changelog.js',
   './manifest.webmanifest', './icons/evre-180.png', './icons/evre-192.png', './icons/evre-512.png',
 ];
 const FONT_CACHE = 'evre-fonts';
@@ -93,6 +93,7 @@ async function compose(data) {
   const [s, logged] = await Promise.all([idbGet('settings', 'summary'), idbGet('days', isoOf(t))]);
   const detail = s && s.detail;
   let body;
+  if (data.kind === 'update') return { title: 'Evre güncellendi', body: data.text ? String(data.text).slice(0, 120) : 'Yeni sürümde neler değiştiğini görmek için aç.' };
   if (data.kind === 'test') body = 'Bildirimler çalışıyor.';
   else if (logged) body = 'Bugünkü kaydın tamam.';
   else body = REMINDERS[Math.min(REMINDERS.length - 1, Math.max(0, (data.k || 1) - 1))];

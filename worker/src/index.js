@@ -8,6 +8,7 @@
 //   sub:<id>       { tokenHash, subscription, tz, times, logged, sent: { date, ks } }
 
 import { generateVapid, sendPush } from './webpush.js';
+import { VERSION, CHANGES } from '../../changelog.js';
 
 const SUBJECT = 'https://umutcan11.github.io/evre/';
 const ORIGINS = new Set(['https://umutcan11.github.io', 'http://localhost:8765', 'http://localhost:8766']);
@@ -93,6 +94,28 @@ async function deliver(env, id, rec, payload) {
   return res.status;
 }
 
+// Yeni sürüm yayına girince bildirimi açık herkese bir kez haber ver
+export async function announceUpdate(env) {
+  const done = await env.EVRE_KV.get('announced');
+  if (done === VERSION) return 0;
+  await env.EVRE_KV.put('announced', VERSION);
+  const c = CHANGES.find((x) => x.v === VERSION);
+  // İlk kurulumda (hiç duyuru yapılmamışsa) da duyurulur; notify:false sürümler sessiz geçer
+  if (!c || !c.notify) return 0;
+  let sent = 0;
+  let cursor;
+  do {
+    const page = await env.EVRE_KV.list({ prefix: 'sub:', cursor });
+    for (const key of page.keys) {
+      const rec = await env.EVRE_KV.get(key.name, 'json');
+      if (!rec) continue;
+      try { await deliver(env, key.name.slice(4), rec, { kind: 'update', v: VERSION, text: c.title }); sent++; } catch (e) { console.log('duyuru hatası', e && e.message); }
+    }
+    cursor = page.list_complete ? undefined : page.cursor;
+  } while (cursor);
+  return sent;
+}
+
 async function runReminders(env, now = new Date()) {
   let cursor;
   do {
@@ -172,6 +195,6 @@ export default {
   },
 
   async scheduled(event, env, ctx) {
-    ctx.waitUntil(runReminders(env, new Date(event.scheduledTime)));
+    ctx.waitUntil(Promise.all([runReminders(env, new Date(event.scheduledTime)), announceUpdate(env)]));
   },
 };

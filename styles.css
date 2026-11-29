@@ -24,7 +24,7 @@
 }
 
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="acik"]) {
     --zemin: #13112A;
     --yuzey: #1D1A3A;
     --yuzey-2: #272350;
@@ -40,6 +40,22 @@
     color-scheme: dark;
   }
 }
+:root[data-theme="koyu"] {
+    --zemin: #13112A;
+    --yuzey: #1D1A3A;
+    --yuzey-2: #272350;
+    --cizgi: #34305E;
+    --murekkep: #EEEBFA;
+    --ikincil: #A9A4C6;
+    --kil-acik: #4A2420;
+    --deniz: #5CC5AE;
+    --deniz-acik: #173D37;
+    --lavanta-acik: #2D2860;
+    --amber: #F0BE7A;
+    --amber-acik: #3D2C12;
+    color-scheme: dark;
+}
+:root[data-theme="acik"] { color-scheme: light; }
 
 * { box-sizing: border-box; }
 html, body { margin: 0; background: var(--zemin); color: var(--murekkep); font-family: var(--govde); -webkit-text-size-adjust: 100%; -webkit-tap-highlight-color: transparent; }
@@ -176,7 +192,11 @@ h3 { font-size: 16px; }
 .nav-inner { pointer-events: auto; display: flex; gap: 4px; padding: 6px; border-radius: 999px; background: color-mix(in srgb, var(--yuzey) 88%, transparent); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); box-shadow: 0 6px 24px rgba(33, 28, 71, .16); border: 1px solid var(--cizgi); }
 .nav a { display: flex; align-items: center; gap: 7px; min-height: 46px; padding: 0 16px; border-radius: 999px; font-size: 14px; font-weight: 600; color: var(--ikincil); text-decoration: none; }
 .nav a[aria-current="page"] { background: var(--gece); color: #fff; }
-@media (prefers-color-scheme: dark) { .nav a[aria-current="page"] { background: var(--ay); color: #2A2340; } }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="acik"]) .nav a[aria-current="page"] { background: var(--ay); color: #2A2340; } }
+:root[data-theme="koyu"] .nav a[aria-current="page"] { background: var(--ay); color: #2A2340; }
+.whatsnew li { margin: 6px 0; line-height: 1.5; }
+.whatsnew ul { margin: 0; padding-left: 20px; }
+.code { font-family: var(--display); font-size: 24px; font-weight: 700; letter-spacing: .08em; text-align: center; padding: 14px; border-radius: 16px; background: var(--yuzey-2); user-select: all; -webkit-user-select: all; }
 
 /* Takvim */
 .cal-wrap { border-radius: 26px; background: var(--yuzey); padding: 16px 12px; display: flex; flex-direction: column; gap: 8px; }
@@ -243,3 +263,4 @@ button.hist-row:focus-visible, .log-row:focus-visible { outline: 3px solid var(-
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+#sheet-title:focus { outline: none; }

@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import ece from 'http_ece';
 import { encryptPayload, generateVapid, vapidHeader, b64u, fromB64u } from '../src/webpush.js';
-import worker, { dueReminder, localNow } from '../src/index.js';
+import worker, { dueReminder, localNow, announceUpdate } from '../src/index.js';
+import { VERSION } from '../../changelog.js';
 
 // Tarayıcı tarafı (iPhone) gibi davranan anahtarlar
 function userAgentKeys() {
@@ -115,6 +116,7 @@ test('abonelik, kayıt bildirimi ve yetki', async () => {
 
 test('cron vadesi gelen aboneye şifreli push gönderiyor', async () => {
   const env = fakeEnv();
+  env.store.set('announced', VERSION); // sürüm duyurusu bu testin konusu değil
   const ua = userAgentKeys();
   env.store.set('sub:abcdefgh12345678', JSON.stringify({ tokenHash: 'x', subscription: { endpoint: 'https://web.push.apple.com/QAbc', keys: { p256dh: ua.p256dh, auth: ua.auth } }, tz: 'Europe/Istanbul', times: ['20:00', '21:00'] }));
   const calls = [];
@@ -130,4 +132,22 @@ test('cron vadesi gelen aboneye şifreli push gönderiyor', async () => {
   const plain = ece.decrypt(Buffer.from(calls[0].init.body), { version: 'aes128gcm', privateKey: ua.ecdh, authSecret: ua.authBuf });
   assert.deepEqual(JSON.parse(plain.toString()), { kind: 'reminder', k: 2, n: 2 });
   assert.deepEqual(JSON.parse(env.store.get('sub:abcdefgh12345678')).sent.ks.sort(), [0, 1]);
+});
+
+test('yeni sürüm bir kez duyuruluyor', async () => {
+  const env = fakeEnv();
+  const ua = userAgentKeys();
+  env.store.set('sub:abcdefgh12345678', JSON.stringify({ tokenHash: 'x', subscription: { endpoint: 'https://web.push.apple.com/QAbc', keys: { p256dh: ua.p256dh, auth: ua.auth } }, tz: 'Europe/Istanbul', times: ['20:00'] }));
+  const calls = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => { calls.push(init); return new Response(null, { status: 201 }); };
+  try {
+    assert.equal(await announceUpdate(env), 1);
+    assert.equal(await announceUpdate(env), 0);
+  } finally { globalThis.fetch = realFetch; }
+  assert.equal(calls.length, 1);
+  const plain = JSON.parse(ece.decrypt(Buffer.from(calls[0].body), { version: 'aes128gcm', privateKey: ua.ecdh, authSecret: ua.authBuf }).toString());
+  assert.equal(plain.kind, 'update');
+  assert.equal(plain.v, VERSION);
+  assert.equal(env.store.get('announced'), VERSION);
 });

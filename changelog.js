@@ -1,0 +1,39 @@
+// Sürüm notları. Hem uygulama ("Yenilikler" notu) hem bildirim sunucusu (güncelleme bildirimi) buradan okur.
+// Yeni sürüm: VERSION'ı artır, listenin başına bir kayıt ekle.
+// notify: true olan sürümler bildirimi açık telefonlara bir kez "Evre güncellendi" bildirimi olarak gider.
+
+export const VERSION = '0.3.0';
+
+export const CHANGES = [
+  {
+    v: '0.3.0',
+    notify: true,
+    title: 'Tema seçimi ve kayıtları düzeltme',
+    items: [
+      'Ayarlar’dan açık, koyu ya da telefonun temasını seçebilirsin.',
+      'Takvim’de geçmiş regl ve günlük kayıtlarını görüp düzeltebilirsin.',
+      'Her kayıttan sonra birkaç saniye “Geri al” düğmesi çıkar.',
+      'Güncellemeler artık bu notla ve bildirimle duyurulacak.',
+    ],
+  },
+  {
+    v: '0.2.0',
+    notify: false,
+    title: 'Yeni tasarım ve akıntı kaydı',
+    items: [
+      'Ay evresi temalı yeni ana ekran.',
+      'Akıntı kaydıyla yumurtlama günü doğrulanabiliyor.',
+      'Kayıt girilmeyen günlerde hatırlatma bildirimi.',
+    ],
+  },
+];
+
+// '0.10.0' > '0.9.0' gibi karşılaştırma
+export function newer(a, b) {
+  const pa = String(a).split('.').map(Number);
+  const pb = String(b || '0').split('.').map(Number);
+  for (let i = 0; i < 3; i++) {
+    if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0);
+  }
+  return false;
+}

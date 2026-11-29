@@ -1,5 +1,6 @@
 import { predict, analyzeCycles, toDayNum, fromDayNum, todayNum, median, DAY_MS, DEFAULTS, MUCUS_LABELS, BLEEDING_LABELS } from './core.js';
 import { db } from './db.js';
+import { VERSION, CHANGES, newer } from './changelog.js';
 import { DEFAULT_NOTIFY, pushSupported, isStandalone, serverReady, enablePush, updatePush, disablePush, markLogged, testPush } from './notify.js';
 
 // ---------- durum ----------
@@ -82,6 +83,13 @@ async function load() {
   state.days = days;
   state.dayIdx = new Map(days.map((d) => [d.date, d]));
   state.settings = settings;
+}
+
+function applyTheme() {
+  const t = state.settings.theme || 'sistem';
+  document.documentElement.dataset.theme = t;
+  const dark = t === 'koyu' || (t === 'sistem' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+  document.querySelectorAll('meta[name="theme-color"]').forEach((m) => { m.setAttribute('content', dark ? '#13112A' : '#F1F0F6'); m.removeAttribute('media'); });
 }
 
 async function saveSettings(patch) {
@@ -574,6 +582,8 @@ function viewSettings(r) {
   const lut = r && r.state === 'tamam' ? r.luteal : null;
   return `${topBar(today)}<h2 style="font-size:28px">Ayarlar</h2>
     <section class="section"><h3>Bildirimler</h3><div class="group">${notifyBody}</div></section>
+    <section class="section"><h3>Görünüm</h3><div class="group"><div class="item"><span class="t"><span>Tema</span><span class="xs muted">Sistem seçiliyken telefonun ayarına uyar.</span></span>
+      <div class="seg">${[['sistem', 'Sistem'], ['acik', 'Açık'], ['koyu', 'Koyu']].map(([v, t]) => `<button data-act="theme" data-v="${v}" aria-pressed="${(st.theme || 'sistem') === v}">${t}</button>`).join('')}</div></div></div></section>
     <section class="section"><h3>Simge rozeti</h3><div class="group"><div class="item"><span class="t"><span>Ana ekran simgesinde</span><span class="xs muted">Bildirim izni verildiğinde görünür.</span></span>
       <div class="seg">${[['gun', 'Döngü günü'], ['kalan', 'Regle kalan'], ['kapali', 'Kapalı']].map(([v, t]) => `<button data-act="badge" data-v="${v}" aria-pressed="${badge === v}">${t}</button>`).join('')}</div></div></div></section>
     <section class="section"><h3>Tahmin</h3><div class="group">
@@ -587,7 +597,7 @@ function viewSettings(r) {
       <div class="item"><span class="t"><span>Tüm verileri sil</span></span><button class="btn danger" data-act="ask-wipe">Sil</button></div>
     </div></section>
     <section class="section"><h3>Tahmin nasıl yapılıyor?</h3><div class="group" style="padding:16px 18px"><p class="small muted">Sonraki regl, son 6 döngünün ortanca uzunluğundan hesaplanır. Normalden çok sapan bir döngü, sen onaylayana kadar hesaba katılmaz. Akıntıda doruk gün doğrulanınca, yani en kaygan günden sonra 3 gün daha kuru ya da yapışkan geçince, yumurtlama o gün kabul edilir ve sonraki regl “doruk gün + luteal süre” olarak yeniden hesaplanır. Doğurgan pencere yumurtlamadan 5 gün önce başlar, 1 gün sonra biter.</p></div></section>
-    <p class="note">Evre 0.2</p>`;
+    <div class="row" style="justify-content:center"><span class="note" style="padding:0">Evre ${VERSION}</span><button class="btn link" data-act="whatsnew">Neler yeni?</button></div>`;
 }
 
 // ---------- alt sayfalar ----------
@@ -635,6 +645,12 @@ function sheetHtml(s) {
     }
     parts.push('<button class="btn link" data-act="close">Kapat</button>');
     return parts.join('');
+  }
+  if (s.type === 'whatsnew') {
+    const list = s.list || CHANGES.slice(0, 3);
+    return `${grab}<h2 id="sheet-title">Evre güncellendi</h2>
+      ${list.map((c) => `<section class="whatsnew"><h3>${c.title} <span class="xs muted" style="font-weight:500">sürüm ${c.v}</span></h3><ul>${c.items.map((i) => `<li class="small">${i}</li>`).join('')}</ul></section>`).join('')}
+      <button class="btn primary big" data-act="close">Tamam</button>`;
   }
   if (s.type === 'period') {
     const p = state.periods.find((x) => x.start === s.start);
@@ -706,7 +722,17 @@ function route() {
   return ['takvim', 'ayarlar'].includes(h) ? h : '';
 }
 
+function maybeWhatsNew() {
+  if (!state.settings.onboarded || state.sheet) return;
+  const seen = state.settings.seenVersion;
+  if (seen === VERSION) return;
+  const list = seen ? CHANGES.filter((c) => newer(c.v, seen)) : CHANGES.slice(0, 1);
+  saveSettings({ seenVersion: VERSION });
+  if (list.length) openSheet({ type: 'whatsnew', list });
+}
+
 function render() {
+  applyTheme();
   if (!state.periods.length && !state.settings.onboarded) {
     renderNav(null);
     app.innerHTML = viewOnboarding();
@@ -720,6 +746,7 @@ function render() {
   const t = strip && strip.querySelector('.wd.today');
   if (t) strip.scrollLeft = t.offsetLeft - strip.clientWidth / 2 + t.clientWidth / 2;
   syncSummary(r);
+  maybeWhatsNew();
 }
 
 // ---------- olaylar ----------
@@ -759,13 +786,13 @@ async function onAct(el, ev) {
     case 'ob-finish': {
       const v = document.getElementById('ob-date').value;
       if (!v || toDayNum(v) > today) { toast('Geçerli bir gün seç.'); return; }
-      await saveSettings({ onboarded: true });
+      await saveSettings({ onboarded: true, seenVersion: VERSION });
       await addStart(v);
       db.askPersistence();
       render(); break;
     }
     case 'ob-skip':
-      await saveSettings({ onboarded: true });
+      await saveSettings({ onboarded: true, seenVersion: VERSION });
       db.askPersistence();
       render(); break;
 
@@ -891,6 +918,8 @@ async function onAct(el, ev) {
     }
     case 'notify-test': testPush(notifyCfg()).then(() => toast('Gönderildi.')).catch(() => toast('Sunucuya ulaşılamadı.')); break;
     case 'badge': await saveSettings({ badge: el.dataset.v }); render(); break;
+    case 'theme': await saveSettings({ theme: el.dataset.v }); render(); break;
+    case 'whatsnew': openSheet({ type: 'whatsnew', list: CHANGES.slice(0, 3) }); break;
 
     case 'export': {
       const data = await db.exportAll();
