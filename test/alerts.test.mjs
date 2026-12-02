@@ -45,3 +45,37 @@ test('uyarı planı: 2 gün önce ve aralık geçince, saat 10:00', () => {
   const late = planAlerts(r, { own: true, now: localAt(r.current.next, 12) });
   assert.equal(late.own.length, 1);
 });
+
+// ---------- service worker push yolları ----------
+function swWithPush() {
+  const shown = [];
+  const listeners = {};
+  const ctx = {
+    self: { addEventListener: (t, f) => { listeners[t] = f; }, registration: { showNotification: async (title, o) => { shown.push({ title, body: o.body }); } }, navigator: {} },
+    caches: {}, location: { origin: 'https://x' },
+    indexedDB: { open: () => { const r = {}; setTimeout(() => r.onerror && r.onerror()); return r; } },
+    crypto: globalThis.crypto, TextEncoder, TextDecoder, atob, btoa, Uint8Array, JSON, String, Math, Date, Promise, Error, Set, setTimeout,
+  };
+  vm.createContext(ctx);
+  vm.runInContext(fs.readFileSync(new URL('../sw.js', import.meta.url), 'utf8'), ctx);
+  const fire = async (ev) => { let p; listeners.push({ ...ev, waitUntil: (x) => { p = x; } }); await p; };
+  return { shown, fire };
+}
+
+test('bildirime dayalı push: güncelleme olduğu gibi kalır, hatırlatma telefondaki veriye göre değişebilir', async () => {
+  const sw = swWithPush();
+  await sw.fire({ notification: { title: 'Evre güncellendi', body: 'Daha güvenilir bildirimler', data: { kind: 'update' } } });
+  assert.equal(sw.shown.length, 0); // telefonun hazırladığı gösterilir
+  await sw.fire({ notification: { title: 'Evre', body: 'Bugünkü kaydını girmeyi unutma.', data: { kind: 'reminder', k: 1 } } });
+  assert.equal(sw.shown.length, 0); // veritabanı yok, metin aynı: değiştirmeye gerek yok
+});
+
+test('eski yol: bildirime dayalı biçim service worker’a veri olarak gelirse yine gösterilir', async () => {
+  const sw = swWithPush();
+  const payload = { web_push: 8030, notification: { title: 'Evre güncellendi', body: 'Yeni sürüm', navigate: 'https://x/', data: { kind: 'update', text: 'Yeni sürüm' } }, mutable: true };
+  await sw.fire({ data: { json: () => payload } });
+  assert.deepEqual(sw.shown, [{ title: 'Evre güncellendi', body: 'Yeni sürüm' }]);
+  // Bozuk veri bile sessiz geçmez
+  await sw.fire({ data: { json: () => { throw new Error('bozuk'); } } });
+  assert.equal(sw.shown.length, 2);
+});

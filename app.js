@@ -4,7 +4,7 @@ import { VERSION, CHANGES, newer } from './changelog.js';
 import * as cloud from './cloud.js';
 import * as biz from './biz.js';
 import { API_BASE } from './config.js';
-import { DEFAULT_NOTIFY, pushSupported, isStandalone, serverReady, enablePush, updatePush, disablePush, markLogged, testPush, setAlerts } from './notify.js';
+import { DEFAULT_NOTIFY, pushSupported, isStandalone, serverReady, enablePush, updatePush, disablePush, markLogged, testPush, setAlerts, swVersion, pushLog } from './notify.js';
 import { planAlerts, sealAlert, newAlertKey, startedMsg } from './alerts.js';
 
 // ---------- durum ----------
@@ -699,6 +699,18 @@ function logListHtml(today) {
     <div class="hist">${rows.length ? rows.join('') : '<p class="small muted" style="padding:12px 0">Henüz günlük kayıt yok.</p>'}</div>${more}</section>`;
 }
 
+function pushLogItem(n) {
+  return `<div class="item"><span class="t"><span>Son bildirimler</span><span class="xs muted">${n.err ? `<span style="color:var(--kil)">${esc(n.err)}</span>` : 'Sunucunun ne zaman ne gönderdiği ve Apple’ın teslim alıp almadığı.'}</span></span><button class="btn" data-act="push-log">Göster</button></div>`;
+}
+
+const PUSH_KIND = { reminder: 'Hatırlatma', update: 'Güncelleme duyurusu', note: 'Not', test: 'Deneme', alert: 'Regl uyarısı' };
+function pushStatus(code) {
+  if (code === 201 || code === 200) return ['ok', 'Apple’a teslim edildi'];
+  if (code === 404 || code === 410) return ['warn', 'Abonelik geçersiz'];
+  if (code === 0) return ['warn', 'Push servisine ulaşılamadı'];
+  return ['warn', `Hata ${code}`];
+}
+
 function cloudSettingsHtml(st) {
   if (!serverReady()) return '<div class="item"><span class="t"><span>Sunucu kurulmadı</span></span></div>';
   const c = st.cloud || {};
@@ -734,7 +746,8 @@ function viewSettings(r) {
       <div class="item"><span class="t"><span>En fazla</span><span class="xs muted">Gece yarısını geçen hatırlatma gönderilmez.</span></span><div class="seg">${[1, 2, 3, 4].map((v) => `<button data-act="notify-count" data-v="${v}" aria-pressed="${n.count === v}">${v}</button>`).join('')}</div></div>
       <div class="item"><span class="t"><span>Regl yaklaşınca haber ver</span><span class="xs muted">Reglden 2 gün önce ve beklenen aralık geçince, sabah 10’da. Kayıt girsen de gelir.</span></span>${sw(state.settings.alertsOn !== false, 'alerts-toggle', 'Regl yaklaşınca haber ver')}</div>
       <div class="item"><span class="t"><span>Kilit ekranında ayrıntı</span><span class="xs muted">Açıkken bildirimde döngü günü ve evre yazar. Kapalıyken sadece “Evre” ve hatırlatma görünür.</span></span>${sw(n.detail, 'notify-detail', 'Kilit ekranında ayrıntı')}</div>
-      <div class="item"><span class="t"><span>Deneme</span><span class="xs muted">Birkaç saniye içinde bir bildirim gelir.</span></span><button class="btn" data-act="notify-test">Gönder</button></div>` : ''}`;
+      <div class="item"><span class="t"><span>Deneme</span><span class="xs muted">Birkaç saniye içinde bir bildirim gelir.</span></span><button class="btn" data-act="notify-test">Gönder</button></div>
+      ${pushLogItem(n)}` : ''}`;
   }
   const badge = st.badge || 'gun';
   const lut = r && r.state === 'tamam' ? r.luteal : null;
@@ -805,6 +818,23 @@ function sheetHtml(s) {
     }
     parts.push('<button class="btn link" data-act="close">Kapat</button>');
     return parts.join('');
+  }
+  if (s.type === 'push-log') {
+    const head = `${grab}<h2 id="sheet-title">Son bildirimler</h2>`;
+    if (s.loading) return `${head}<p class="small muted">Sunucudan alınıyor…</p>`;
+    if (s.error) return `${head}<div class="notice warn small">${esc(s.error)}</div><button class="btn primary big" data-act="close">Tamam</button>`;
+    const d = s.data;
+    const fmt = new Intl.DateTimeFormat('tr-TR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+    const rows = d.log.slice().reverse().map((x) => {
+      const [cls, txt] = pushStatus(x.s);
+      return `<div class="item"><span class="t"><span>${PUSH_KIND[x.k] || x.k}</span><span class="xs muted">${fmt.format(new Date(x.at))}</span></span><span class="badge ${cls}">${cls === 'ok' ? ICON.check : ICON.alert}${txt}</span></div>`;
+    }).join('');
+    const declarative = d.swv >= 900;
+    return `${head}
+      <div class="group">${rows || '<div class="item"><span class="t"><span>Henüz gönderim yok</span><span class="xs muted">Deneme düğmesiyle bir tane gönderebilirsin.</span></span></div>'}</div>
+      <p class="xs muted">Bildirim biçimi: ${declarative ? 'yeni. iPhone bildirimi uygulamayı beklemeden kendisi gösteriyor.' : 'eski. Uygulamayı bir kez açıp kapatınca yenisine geçer.'} Sunucu sürümü ${esc(d.version || '')}, son duyurulan ${esc(d.announced || 'yok')}.</p>
+      <p class="xs muted">“Apple’a teslim edildi” yazıyor ama telefonda görmediysen engel telefonda. iPhone Ayarlar > Bildirimler > Evre açık mı, bir Odak modu açık mı, ona bak.</p>
+      <button class="btn primary big" data-act="close">Tamam</button>`;
   }
   if (s.type === 'widget-text') {
     return `${grab}<h2 id="sheet-title">Widget betiği</h2>
@@ -1069,6 +1099,25 @@ function widgetSettingsHtml() {
   </div></section>`;
 }
 
+// ---------- bildirim aboneliğini taze tut ----------
+// iOS aboneliği zaman zaman değiştirebiliyor ya da silebiliyor. Service worker güncellenince de sunucunun
+// hangi bildirim biçimini göndereceği değişiyor. Bu yüzden günde bir ve sürüm değişince yeniden kayıt olunur.
+let resyncing = false;
+async function resyncPush() {
+  const n = notifyCfg();
+  if (!n.enabled || !n.id || resyncing || !serverReady() || !pushSupported() || Notification.permission !== 'granted') return;
+  resyncing = true;
+  try {
+    const swv = await swVersion();
+    if (swv === n.swv && Date.now() - (n.regAt || 0) < 20 * 3600000) return;
+    const cfg = await updatePush(n);
+    // Sunucudaki kayıt yeniden kurulmuş olabilir: uyarı listesi de yeniden gönderilsin
+    await saveSettings({ notify: { ...notifyCfg(), swv: cfg.swv, regAt: cfg.regAt, err: '', alertsHash: '' } });
+  } catch (e) {
+    await saveSettings({ notify: { ...notifyCfg(), err: e.message || 'Bildirim kaydı yenilenemedi.' } });
+  } finally { resyncing = false; }
+}
+
 // ---------- zamanlanmış uyarılar ----------
 // Plan değişince (yeni regl, tahmin kayması, ayar) liste baştan gönderilir. Sunucu eski listeyi siler.
 let alertBusy = false;
@@ -1265,7 +1314,7 @@ function viewPartnerSettings() {
   if (!pushSupported()) notifyBody = '<div class="item"><span class="t"><span>Bu tarayıcı bildirim desteklemiyor</span></span></div>';
   else if (!isStandalone()) notifyBody = '<div class="item"><span class="t"><span>Önce ana ekrana ekle</span><span class="xs muted">Safari’de Paylaş > Ana Ekrana Ekle. Sonra Evre’yi oradan aç.</span></span></div>';
   else notifyBody = `<div class="item"><span class="t"><span>Not bildirimleri</span><span class="xs muted">Partnerin not yazınca, regli yaklaşınca ya da başlayınca ve Evre güncellenince haber verir.</span></span>${sw(n.enabled, n.enabled ? 'notify-off' : 'notify-on', 'Not bildirimleri')}</div>
-    ${n.enabled ? '<div class="item"><span class="t"><span>Deneme</span></span><button class="btn" data-act="notify-test">Gönder</button></div>' : ''}`;
+    ${n.enabled ? `<div class="item"><span class="t"><span>Deneme</span></span><button class="btn" data-act="notify-test">Gönder</button></div>${pushLogItem(n)}` : ''}`;
   return `${topBar(today)}<h2 style="font-size:28px">Ayarlar</h2>
     <section class="section"><h3>Bildirimler</h3><div class="group">${notifyBody}</div></section>
     <section class="section"><h3>Görünüm</h3><div class="group"><div class="item"><span class="t"><span>Tema</span></span>
@@ -1517,6 +1566,17 @@ async function onAct(el, ev) {
       updatePush(cfg).catch(() => toast('Sunucuya ulaşılamadı, sonra tekrar dener misin?'));
       break;
     }
+    case 'push-log': {
+      openSheet({ type: 'push-log', loading: true });
+      try {
+        const data = await pushLog(notifyCfg());
+        if (state.sheet && state.sheet.type === 'push-log') openSheet({ type: 'push-log', data });
+      } catch (e) {
+        const msg = /403/.test(e.message || '') ? 'Sunucuda bu telefonun bildirim kaydı yok. Bildirimleri kapatıp yeniden aç.' : (e.message || 'Sunucuya ulaşılamadı.');
+        if (state.sheet && state.sheet.type === 'push-log') openSheet({ type: 'push-log', error: msg });
+      }
+      break;
+    }
     case 'notify-test': testPush(notifyCfg()).then(() => toast('Gönderildi.')).catch(() => toast('Sunucuya ulaşılamadı.')); break;
     case 'badge': await saveSettings({ badge: el.dataset.v }); render(); break;
     case 'theme': await saveSettings({ theme: el.dataset.v }); render(); break;
@@ -1725,6 +1785,7 @@ document.addEventListener('visibilitychange', async () => {
   const n = notifyCfg();
   if (n.pending) reportLogged(n.pending);
   refreshBiz(true);
+  resyncPush();
 });
 
 document.addEventListener('evre-db-blocked', () => {
@@ -1734,6 +1795,7 @@ document.addEventListener('evre-db-blocked', () => {
 await load();
 render();
 checkInvite();
+resyncPush();
 
 if ('serviceWorker' in navigator && location.protocol === 'https:') {
   // Yeni sürüm devreye girince sayfayı bir kez yenile. İlk kurulumda yenileme yapma.

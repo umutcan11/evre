@@ -4,7 +4,7 @@
 //    Ne yazılacağına burada, telefondaki veriye bakarak karar verilir.
 // Yeni sürüm yayınlarken VERSION'ı artır.
 
-const VERSION = 'evre-v0.8.0';
+const VERSION = 'evre-v0.9.0';
 const APP_FILES = [
   './', './index.html', './styles.css', './app.js', './core.js', './db.js', './notify.js', './config.js', './changelog.js', './cloud.js', './biz.js', './seal.js', './alerts.js', './widget-template.js',
   './manifest.webmanifest', './icons/evre-180.png', './icons/evre-192.png', './icons/evre-512.png',
@@ -103,9 +103,9 @@ async function composeAlert(data) {
   const keyB64 = data.c === 'p' ? st && st.partner && st.partner.key : st && st.notify && st.notify.alertKey;
   try {
     if (!keyB64 || !data.box) throw new Error('anahtar yok');
-    return { ...(await openAlert(keyB64, data.box)), tag: 'evre-uyari' };
+    return openAlert(keyB64, data.box);
   } catch {
-    return { title: 'Evre', body: 'Evre’de yeni bir bilgi var.', url: './', tag: 'evre-uyari' };
+    return { title: 'Evre', body: 'Evre’de yeni bir bilgi var.', url: './' };
   }
 }
 
@@ -116,44 +116,71 @@ const REMINDERS = [
   'Son hatırlatma: bugünkü kayıt eksik.',
 ];
 
+async function updateBadge(s, t) {
+  if (!s || !('setAppBadge' in self.navigator)) return;
+  try {
+    if (s.badge === 'kapali' || typeof s.start !== 'number') await self.navigator.clearAppBadge();
+    else await self.navigator.setAppBadge(s.badge === 'kalan' ? Math.max(0, s.next - t) : t - s.start + 1);
+  } catch { /* yok say */ }
+}
+
+// Telefondaki veriye bakmadan yazılabilenler önce: hızlı ve veritabanına bağlı değil
 async function compose(data) {
+  if (data.kind === 'update') return { title: 'Evre güncellendi', body: data.text ? String(data.text).slice(0, 120) : 'Yeni sürümde neler değiştiğini görmek için aç.' };
+  if (data.kind === 'note') return { title: 'Evre', body: 'Yeni bir notun var.', url: './#/biz' };
+  if (data.kind === 'alert') return composeAlert(data);
+  if (data.kind === 'test') return { title: 'Evre', body: 'Bildirimler çalışıyor.' };
   const t = todayNum();
   const [s, logged] = await Promise.all([idbGet('settings', 'summary'), idbGet('days', isoOf(t))]);
-  const detail = s && s.detail;
-  let body;
-  if (data.kind === 'update') return { title: 'Evre güncellendi', body: data.text ? String(data.text).slice(0, 120) : 'Yeni sürümde neler değiştiğini görmek için aç.' };
-  if (data.kind === 'note') return { title: 'Evre', body: 'Yeni bir notun var.', url: './#/biz', tag: 'evre-not' };
-  if (data.kind === 'alert') return composeAlert(data);
-  if (data.kind === 'test') body = 'Bildirimler çalışıyor.';
-  else if (logged) body = 'Bugünkü kaydın tamam.';
-  else body = REMINDERS[Math.min(REMINDERS.length - 1, Math.max(0, (data.k || 1) - 1))];
-  if (detail) { const st = statusLine(s, t); if (st) body = `${st} ${body}`; }
-
-  // Rozet
-  if (s && 'setAppBadge' in self.navigator) {
-    try {
-      if (s.badge === 'kapali' || typeof s.start !== 'number') await self.navigator.clearAppBadge();
-      else await self.navigator.setAppBadge(s.badge === 'kalan' ? Math.max(0, s.next - t) : t - s.start + 1);
-    } catch { /* yok say */ }
-  }
+  let body = logged ? 'Bugünkü kaydın tamam.' : REMINDERS[Math.min(REMINDERS.length - 1, Math.max(0, (data.k || 1) - 1))];
+  if (s && s.detail) { const st = statusLine(s, t); if (st) body = `${st} ${body}`; }
+  updateBadge(s, t);
   return { title: 'Evre', body };
 }
 
+// Bildirimi zenginleştirmek gerekiyor mu? Sadece telefondaki veriyle değişecek olanlar.
+const ENRICH = new Set(['reminder', 'alert', undefined]);
+
+const show = ({ title, body, url }) => self.registration.showNotification(title, {
+  body,
+  icon: './icons/evre-192.png',
+  badge: './icons/evre-192.png',
+  data: { url: url || './' },
+});
+
 self.addEventListener('push', (e) => {
+  // 1) iOS 18.4+ bildirime dayalı push: telefon bildirimi zaten hazırladı (e.notification).
+  //    Bu yolda sessiz push cezası yok. Gerekirse daha iyi metinle değiştiririz, gerekmezse hazır olan görünür.
+  if (e.notification) {
+    const d = (e.notification.data && typeof e.notification.data === 'object') ? e.notification.data : {};
+    e.waitUntil((async () => {
+      const t = todayNum();
+      updateBadge(await idbGet('settings', 'summary'), t);
+      if (!ENRICH.has(d.kind)) return;
+      const m = await compose(d);
+      if (m && m.body && m.body !== e.notification.body) await show(m);
+    })().catch(() => {}));
+    return;
+  }
+  // 2) Eski yol: metni service worker yazar. iOS sessiz bildirime izin vermez, her push'ta mutlaka bir bildirim gösterilir.
   let data = {};
   try { data = e.data ? e.data.json() : {}; } catch { data = {}; }
-  // iOS sessiz bildirime izin vermez: her push'ta mutlaka bir bildirim gösterilir.
+  let fallback = { title: 'Evre', body: REMINDERS[0] };
+  if (data && data.web_push === 8030 && data.notification) {
+    // Bildirime dayalı biçim, bu tarayıcı onu kendisi göstermedi
+    fallback = { title: data.notification.title || 'Evre', body: data.notification.body || REMINDERS[0] };
+    data = data.notification.data || {};
+  }
   e.waitUntil(
     compose(data)
-      .catch(() => ({ title: 'Evre', body: REMINDERS[0] }))
-      .then(({ title, body, url, tag }) => self.registration.showNotification(title, {
-        body,
-        tag: tag || 'evre-gunluk',
-        icon: './icons/evre-192.png',
-        badge: './icons/evre-192.png',
-        data: { url: url || './' },
-      })),
+      .catch(() => fallback)
+      .then((m) => show(m && m.body ? m : fallback)),
   );
+});
+
+// Uygulama, telefondaki service worker sürümünü sorar. Sunucu yeni bildirim biçimini sadece bunu anlayan sürüme gönderir.
+self.addEventListener('message', (e) => {
+  if (e.data && e.data.q === 'ver' && e.ports && e.ports[0]) e.ports[0].postMessage(VERSION);
 });
 
 self.addEventListener('notificationclick', (e) => {

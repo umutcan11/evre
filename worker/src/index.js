@@ -11,6 +11,7 @@
 //   snt:<id>       { date, ks }  bugün gönderilen hatırlatmalar (cron yazar)
 //   al:<id>        [{ at, box }] telefonun şifrelediği uyarılar (telefon yazar)
 //   als:<id>       son gönderilen uyarının zamanı (cron yazar)
+//   dl:<id>        son 15 gönderim ve push servisinin yanıtı (teşhis için, uygulamada görünür)
 //   sh:<id>        partner kanalı: { ownerHash, partnerHash, created }
 //   sh:<id>:s      şifreli özet          sh:<id>:n  şifreli notlar      sh:<id>:j  partnerin katıldığı an
 //   sh:<id>:o/:p   tarafların bildirim aboneliği    sh:<id>:a  partnere uyarılar    sh:<id>:as  son gönderilen uyarı
@@ -94,6 +95,36 @@ async function dropSub(env, id) {
   await Promise.all(['sub', 'lg', 'snt', 'al', 'als'].map((p) => env.EVRE_KV.delete(`${p}:${id}`)));
 }
 
+// ---------- bildirim içeriği ----------
+// iOS 18.4+ "bildirime dayalı" (declarative) push: telefon bildirimi service worker'ı beklemeden kendisi gösterir.
+// mutable: true ile service worker yine çalışır ve bildirimi zenginleştirebilir (durum satırı, şifreli uyarının metni).
+// Service worker yetişemezse ya da hata verirse buradaki metin gösterilir. Sessiz push riski kalmaz.
+// Bu biçimi sadece onu anlayan service worker sürümüne (0.9.0, swv 900) gönderiyoruz. Eski sürüm eski biçimi alır.
+export const DECLARATIVE_SWV = 900;
+const APP_URL = 'https://umutcan11.github.io/evre/';
+export const REMINDERS = [
+  'Bugünkü kaydını girmeyi unutma.',
+  'Bugünkü kayıt hâlâ bekliyor. Bir dokunuş yeter.',
+  'Günü kaçırma, kayıt 10 saniye sürer.',
+  'Son hatırlatma: bugünkü kayıt eksik.',
+];
+function fallbackText(p) {
+  switch (p.kind) {
+    case 'update': return { title: 'Evre güncellendi', body: p.text ? String(p.text).slice(0, 120) : 'Yeni sürümde neler değiştiğini görmek için aç.', path: '' };
+    case 'note': return { title: 'Evre', body: 'Yeni bir notun var.', path: '#/biz' };
+    case 'test': return { title: 'Evre', body: 'Bildirimler çalışıyor.', path: '' };
+    case 'alert': return { title: 'Evre', body: 'Evre’de yeni bir bilgi var.', path: '' };
+    default: return { title: 'Evre', body: REMINDERS[Math.min(REMINDERS.length - 1, Math.max(0, (p.k || 1) - 1))], path: '' };
+  }
+}
+export function pushBody(rec, payload) {
+  if (!(rec.swv >= DECLARATIVE_SWV)) return payload;
+  const f = fallbackText(payload);
+  return { web_push: 8030, notification: { title: f.title, body: f.body, navigate: APP_URL + f.path, silent: false, data: payload }, mutable: true };
+}
+
+const KIND_TTL = { update: 3 * 86400, note: 86400, alert: 6 * 3600 };
+
 // Saat dilimine göre yerel tarih ve gece yarısından beri geçen dakika
 export function localNow(tz, now = new Date()) {
   const parts = Object.fromEntries(new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(now).map((p) => [p.type, p.value]));
@@ -137,12 +168,25 @@ export function dueAlerts(alerts, lastSent, now = Date.now()) {
 
 async function deliver(env, id, rec, payload) {
   const vapid = await getVapid(env);
-  const res = await sendPush(rec.subscription, payload, vapid, SUBJECT);
-  if (res.status === 404 || res.status === 410) {
+  let status = 0;
+  try {
+    const res = await sendPush(rec.subscription, pushBody(rec, payload), vapid, SUBJECT, { ttl: KIND_TTL[payload.kind] || 3600 });
+    status = res.status;
+  } catch (e) {
+    console.log('push gönderilemedi', e && e.message); // status 0 olarak kaydedilir
+  } finally {
+    // Teşhis kaydı: ne zaman, ne gönderildi, push servisi ne dedi (içerik yok)
+    try {
+      const log = (await env.EVRE_KV.get(`dl:${id}`, 'json')) || [];
+      log.push({ at: Date.now(), k: payload.kind || 'reminder', s: status, d: rec.swv >= DECLARATIVE_SWV ? 1 : 0 });
+      await env.EVRE_KV.put(`dl:${id}`, JSON.stringify(log.slice(-15)), { expirationTtl: 30 * 86400 });
+    } catch { /* kayıt tutulamazsa gönderim yine geçerli */ }
+  }
+  if (status === 404 || status === 410) {
     await dropSub(env, id);
     return 'silindi';
   }
-  return res.status;
+  return status;
 }
 
 // Yeni sürüm yayına girince bildirimi açık herkese bir kez haber ver
@@ -346,6 +390,7 @@ export default {
         subscription: { endpoint: s.endpoint, keys: { p256dh: s.keys.p256dh, auth: s.keys.auth } },
         tz: body.tz,
         times,
+        swv: Number.isInteger(body.swv) && body.swv >= 0 && body.swv < 1000000 ? body.swv : 0,
       }));
       return json({ ok: true }, 200, origin);
     }
@@ -386,6 +431,10 @@ export default {
       if (!alerts) return json({ error: 'geçersiz' }, 400, origin);
       await env.EVRE_KV.put(`al:${body.id}`, JSON.stringify(alerts));
       return json({ ok: true }, 200, origin);
+    }
+    if (url.pathname === '/api/log') {
+      const [log, announced] = await Promise.all([env.EVRE_KV.get(`dl:${body.id}`, 'json'), env.EVRE_KV.get('announced')]);
+      return json({ log: log || [], swv: rec.swv || 0, times: rec.times, announced, version: VERSION }, 200, origin);
     }
     if (url.pathname === '/api/unsubscribe') {
       await dropSub(env, body.id);

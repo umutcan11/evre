@@ -90,3 +90,10 @@ Testler: `cd worker && npm install && npm test`
 - Reglden 2 gün önce ve beklenen aralığın bittiği günün ertesi, yerel saatle 10:00.
 - Paylaşım açıksa ve tahmin paylaşılıyorsa aynı uyarılar partnere de gider. Bugün ya da dün için regl başlangıcı girilince partnere 3 dakika sonra "başladı" gider. Bu sürede geri alınırsa gitmez.
 - Metin telefonda AES-GCM ile şifrelenir. Anahtar SHA-256("evre-uyari:" + anahtar) ile türetilir. Kendi uyarıların cihaza özel anahtarla, partner uyarıları kanal anahtarıyla. Sunucu sadece gönderme anını görür.
+
+## Bildirim biçimi
+
+- Service worker 0.9.0 ve sonrası (sunucuya `swv` 900+ bildirir) iOS 18.4'ün bildirime dayalı (declarative) biçimini alır: `{ web_push: 8030, notification: { title, body, navigate, data }, mutable: true }`. iPhone bildirimi service worker'ı beklemeden gösterir. `mutable` sayesinde service worker yine çalışır: durum satırını ekler, şifreli uyarının metnini açar ve bildirimi değiştirir. Yetişemezse sunucunun yedek metni görünür.
+- Daha eski service worker'lar eski biçimi alır (metni service worker yazar).
+- Her gönderim `dl:<id>` anahtarına zamanı, türü ve push servisinin yanıtıyla kaydedilir. Uygulamada Ayarlar > Bildirimler > Son bildirimler.
+- Uygulama günde bir ve service worker sürümü değişince aboneliğini yeniden kaydeder.

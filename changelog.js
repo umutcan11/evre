@@ -2,9 +2,19 @@
 // Yeni sürüm: VERSION'ı artır, listenin başına bir kayıt ekle.
 // notify: true olan sürümler bildirimi açık telefonlara bir kez "Evre güncellendi" bildirimi olarak gider.
 
-export const VERSION = '0.8.0';
+export const VERSION = '0.9.0';
 
 export const CHANGES = [
+  {
+    v: '0.9.0',
+    notify: true,
+    title: 'Daha güvenilir bildirimler',
+    items: [
+      'iPhone bildirimi artık uygulamanın arka planda çalışmasını beklemeden kendisi gösteriyor. Hatırlatma ve güncelleme bildirimleri kaçmıyor.',
+      'Ayarlar > Bildirimler > Son bildirimler: sunucunun ne zaman ne gönderdiği ve Apple’ın teslim alıp almadığı görünüyor.',
+      'Bildirim kaydı günde bir kendiliğinden yenileniyor. iPhone aboneliği değiştirse bile bildirimler kesilmiyor.',
+    ],
+  },
   {
     v: '0.8.0',
     notify: true,

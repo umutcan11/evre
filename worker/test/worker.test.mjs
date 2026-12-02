@@ -332,3 +332,44 @@ test('eski tek kayıtlı kanal ve abonelik yeni düzene taşınıyor', async () 
   assert.equal(env.store.get(`lg:${base.id}`), '2026-12-01');
   assert.equal(JSON.parse(env.store.get(`sub:${base.id}`)).sent, undefined);
 });
+
+// ---------- bildirime dayalı push ve teşhis kaydı ----------
+import { pushBody, DECLARATIVE_SWV } from '../src/index.js';
+
+test('yeni service worker bildirime dayalı biçim alıyor, eski olan eski biçimi', () => {
+  const p = { kind: 'update', v: '0.9.0', text: 'Daha güvenilir bildirimler' };
+  assert.deepEqual(pushBody({ swv: 0 }, p), p);
+  const d = pushBody({ swv: DECLARATIVE_SWV }, p);
+  assert.equal(d.web_push, 8030);
+  assert.equal(d.mutable, true);
+  assert.equal(d.notification.title, 'Evre güncellendi');
+  assert.equal(d.notification.body, 'Daha güvenilir bildirimler');
+  assert.match(d.notification.navigate, /^https:\/\/umutcan11\.github\.io\/evre\//);
+  assert.deepEqual(d.notification.data, p);
+  // Şifreli uyarıda yedek metin içerik vermiyor
+  const a = pushBody({ swv: 900 }, { kind: 'alert', c: 'o', box: { n: 'x', ct: 'y' } });
+  assert.equal(a.notification.body, 'Evre’de yeni bir bilgi var.');
+  assert.equal(pushBody({ swv: 900 }, { kind: 'reminder', k: 4, n: 4 }).notification.body, 'Son hatırlatma: bugünkü kayıt eksik.');
+  assert.equal(pushBody({ swv: 900 }, { kind: 'note' }).notification.navigate.endsWith('#/biz'), true);
+});
+
+test('gönderimler teşhis kaydına düşüyor ve uygulama okuyabiliyor', async () => {
+  const env = fakeEnv();
+  const ua = userAgentKeys();
+  const base = { id: 'teshisabonelik12', token: 'tok-tok-tok-tok-tok-123' };
+  const sub = { endpoint: 'https://web.push.apple.com/QAbc', keys: { p256dh: ua.p256dh, auth: ua.auth } };
+  await call(env, '/api/subscribe', { ...base, subscription: sub, tz: 'Europe/Istanbul', times: ['20:00'], swv: 900 });
+  assert.equal(JSON.parse(env.store.get(`sub:${base.id}`)).swv, 900);
+  const calls = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => { calls.push(init); return new Response(null, { status: 201 }); };
+  try { assert.equal((await call(env, '/api/test', base)).status, 200); } finally { globalThis.fetch = realFetch; }
+  assert.equal(calls[0].headers.Urgency, 'high');
+  const plain = JSON.parse(ece.decrypt(Buffer.from(calls[0].body), { version: 'aes128gcm', privateKey: ua.ecdh, authSecret: ua.authBuf }).toString());
+  assert.equal(plain.web_push, 8030);
+  assert.equal(plain.notification.body, 'Bildirimler çalışıyor.');
+  const log = await (await call(env, '/api/log', base)).json();
+  assert.equal(log.log.length, 1);
+  assert.deepEqual([log.log[0].k, log.log[0].s, log.log[0].d], ['test', 201, 1]);
+  assert.equal(log.swv, 900);
+});

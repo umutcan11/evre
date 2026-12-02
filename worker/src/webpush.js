@@ -82,7 +82,8 @@ export async function encryptPayload(plaintext, p256dh, authSecret, opts = {}) {
   return concat(salt, rs, new Uint8Array([asPublic.length]), asPublic, cipher);
 }
 
-export async function sendPush(subscription, payload, vapid, subject, { ttl = 3600 } = {}) {
+// Urgency high: düşük güç modunda bile bekletilmeden teslim edilsin (hatırlatmalar zamana bağlı)
+export async function sendPush(subscription, payload, vapid, subject, { ttl = 3600, urgency = 'high' } = {}) {
   const body = await encryptPayload(JSON.stringify(payload), subscription.keys.p256dh, subscription.keys.auth);
   return fetch(subscription.endpoint, {
     method: 'POST',
@@ -91,7 +92,7 @@ export async function sendPush(subscription, payload, vapid, subject, { ttl = 36
       'Content-Encoding': 'aes128gcm',
       'Content-Type': 'application/octet-stream',
       TTL: String(ttl),
-      Urgency: 'normal',
+      Urgency: urgency,
     },
     body,
   });
