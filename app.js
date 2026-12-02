@@ -622,8 +622,9 @@ function viewCalendar(r) {
     const bits = [];
     if (c.peak) bits.push(`doruk ${dms(toDayNum(c.peak))}${c.luteal ? `, luteal ${c.luteal} gün` : ''}`);
     if (b) bits.push(btText(b));
-    const extra = bits.length ? `<span class="xs muted" style="display:block">${bits.join('<br>')}</span>` : '';
-    rows.push(`<button class="hist-row" data-act="edit-period" data-start="${c.start}" aria-label="${dm(toDayNum(c.start))} başlayan regl kaydını düzenle"><span class="when">${shortStart(c.start, today)}${extra}</span><div class="bar"><i style="width:${(c.length / maxLen) * 100}%;background:${color}"></i></div><span class="len">${c.length} gün</span></button>`);
+    // Ek bilgi dar tarih sütununa değil, satırın altına tam genişlikte yazılır
+    const extra = bits.length ? `<span class="xs muted sub">${bits.map((b) => b[0].toUpperCase() + b.slice(1)).join('. ')}.</span>` : '';
+    rows.push(`<button class="hist-row" data-act="edit-period" data-start="${c.start}" aria-label="${dm(toDayNum(c.start))} başlayan regl kaydını düzenle"><span class="when">${shortStart(c.start, today)}</span><div class="bar"><i style="width:${(c.length / maxLen) * 100}%;background:${color}"></i></div><span class="len">${c.length} gün</span>${extra}</button>`);
     if (!c.used && STATUS[c.status]) {
       const idx = ps.findIndex((p) => p.start === c.start);
       const nextStart = ps[idx + 1] && ps[idx + 1].start;

@@ -303,3 +303,5 @@ button.hist-row:focus-visible, .log-row:focus-visible { outline: 3px solid var(-
 .heat-key i { width: 14px; height: 14px; border-radius: 4px; display: inline-block; }
 .pattern { border-radius: 20px; background: var(--lavanta-acik); padding: 14px 16px; }
 .pattern b { color: var(--mor); }
+.hist-row { flex-wrap: wrap; }
+.hist-row .sub { flex-basis: 100%; padding-left: 76px; margin-top: -4px; }
