@@ -109,9 +109,11 @@ test('abonelik, kayıt bildirimi ve yetki', async () => {
   // Yanlış jeton
   assert.equal((await call(env, '/api/logged', { ...base, token: 'yanlis-yanlis-yanlis', date: '2026-11-29' })).status, 403);
   assert.equal((await call(env, '/api/logged', { ...base, date: '2026-11-29' })).status, 200);
-  assert.equal(JSON.parse(env.store.get('sub:abcdefgh12345678')).logged, '2026-11-29');
+  assert.equal(env.store.get('lg:abcdefgh12345678'), '2026-11-29');
+  assert.equal(JSON.parse(env.store.get('sub:abcdefgh12345678')).logged, undefined); // ayrı anahtarda
   assert.equal((await call(env, '/api/unsubscribe', base)).status, 200);
   assert.equal(env.store.has('sub:abcdefgh12345678'), false);
+  assert.equal(env.store.has('lg:abcdefgh12345678'), false);
 });
 
 test('cron vadesi gelen aboneye şifreli push gönderiyor', async () => {
@@ -131,7 +133,7 @@ test('cron vadesi gelen aboneye şifreli push gönderiyor', async () => {
   assert.equal(calls[0].init.headers['Content-Encoding'], 'aes128gcm');
   const plain = ece.decrypt(Buffer.from(calls[0].init.body), { version: 'aes128gcm', privateKey: ua.ecdh, authSecret: ua.authBuf });
   assert.deepEqual(JSON.parse(plain.toString()), { kind: 'reminder', k: 2, n: 2 });
-  assert.deepEqual(JSON.parse(env.store.get('sub:abcdefgh12345678')).sent.ks.sort(), [0, 1]);
+  assert.deepEqual(JSON.parse(env.store.get('snt:abcdefgh12345678')).ks.sort(), [0, 1]);
 });
 
 test('yeni sürüm bir kez duyuruluyor', async () => {
@@ -203,7 +205,7 @@ test('Biz: kanal aç, özet koy, iki taraf not yazsın, kapat', async () => {
 });
 
 // ---------- zamanlanmış şifreli uyarılar ----------
-import { cleanAlerts, splitDue } from '../src/index.js';
+import { cleanAlerts, dueAlerts } from '../src/index.js';
 
 test('uyarı listesi doğrulanıyor', () => {
   const now = 1_800_000_000_000;
@@ -213,9 +215,9 @@ test('uyarı listesi doğrulanıyor', () => {
   assert.equal(cleanAlerts([{ at: now, box: { n: 'x'.repeat(30), ct: 'a' } }], now), null);
   assert.equal(cleanAlerts(new Array(9).fill({ at: now, box }), now), null);
   assert.deepEqual(cleanAlerts([{ at: now - 7 * 3600000, box }], now), []); // geçmişte kalmış, atılır
-  const s = splitDue([{ at: now - 8 * 3600000, box }, { at: now - 60000, box }, { at: now + 60000, box }], now);
-  assert.equal(s.due.length, 1);
-  assert.equal(s.rest.length, 1);
+  const list = [{ at: now - 8 * 3600000, box }, { at: now - 60000, box }, { at: now + 60000, box }];
+  assert.equal(dueAlerts(list, 0, now).length, 1); // çok eski olan atlanır, gelecekteki bekler
+  assert.equal(dueAlerts(list, now - 60000, now).length, 0); // zaten gönderilmiş
 });
 
 function subRec(ua, extra = {}) {
@@ -245,9 +247,19 @@ test('kendi uyarın vaktinde gidiyor, sonra listeden çıkıyor', async () => {
   assert.equal(calls.length, 1);
   const plain = JSON.parse(ece.decrypt(Buffer.from(calls[0].body), { version: 'aes128gcm', privateKey: ua.ecdh, authSecret: ua.authBuf }).toString());
   assert.deepEqual(plain, { kind: 'alert', c: 'o', box });
-  const left = JSON.parse(env.store.get('sub:abcdefgh12345678')).alerts;
-  assert.equal(left.length, 1);
-  assert.equal(left[0].box.ct, 'kutu2');
+  // Liste telefonun malı, dokunulmuyor. Gönderildiği "son gönderilen an" ile işaretli.
+  assert.equal(JSON.parse(env.store.get('al:abcdefgh12345678')).length, 2);
+  assert.equal(Number(env.store.get('als:abcdefgh12345678')), nowReal + 3600000);
+  // Telefon aynı listeyi yeniden gönderse de ikinci kez gitmez
+  await call(env, '/api/alerts', { ...base, alerts: [{ at: nowReal + 3600000, box }, { at: nowReal + 2 * 86400000, box: box2 }] });
+  const calls2 = [];
+  globalThis.fetch = async (url, init) => { calls2.push(init); return new Response(null, { status: 201 }); };
+  try {
+    const waits = [];
+    await worker.scheduled({ scheduledTime: nowReal + 3600000 + 6 * 60000 }, env, { waitUntil: (p) => waits.push(p) });
+    await Promise.all(waits);
+  } finally { globalThis.fetch = realFetch; }
+  assert.equal(calls2.length, 0);
 });
 
 test('partner kanalı uyarısı partnerin aboneliğine gidiyor, partner liste yazamıyor', async () => {
@@ -259,8 +271,7 @@ test('partner kanalı uyarısı partnerin aboneliğine gidiyor, partner liste ya
   const p = { id, token: 'partner-jetonu-123456789' };
   await call(env, '/api/share/open', { id, ownerToken: o.token, partnerToken: p.token });
   env.store.set('sub:partnerabonelik12', JSON.stringify(subRec(ua)));
-  const sh = JSON.parse(env.store.get(`sh:${id}`));
-  env.store.set(`sh:${id}`, JSON.stringify({ ...sh, subs: { p: 'partnerabonelik12' } }));
+  env.store.set(`sh:${id}:p`, 'partnerabonelik12');
   const box = { n: 'AAAAAAAAAAAAAAAA', ct: 'partner-kutusu' };
   const nowReal = Date.now();
   assert.equal((await call(env, '/api/share/alerts', { ...p, alerts: [{ at: nowReal, box }] })).status, 403);
@@ -279,5 +290,45 @@ test('partner kanalı uyarısı partnerin aboneliğine gidiyor, partner liste ya
   assert.equal(calls.length, 1);
   const plain = JSON.parse(ece.decrypt(Buffer.from(calls[0].body), { version: 'aes128gcm', privateKey: ua.ecdh, authSecret: ua.authBuf }).toString());
   assert.deepEqual(plain, { kind: 'alert', c: 'p', box });
-  assert.deepEqual(JSON.parse(env.store.get(`sh:${id}`)).alerts, []);
+  assert.equal(Number(env.store.get(`sh:${id}:as`)), nowReal + 120000);
+});
+
+test('eşzamanlı yazımlar birbirini silmiyor: özet ve uyarılar ayrı anahtarda', async () => {
+  const env = fakeEnv();
+  const id = 'kanal-kimligi-5678';
+  const o = { id, token: 'sahip-jetonu-1234567890' };
+  await call(env, '/api/share/open', { id, ownerToken: o.token, partnerToken: 'partner-jetonu-123456789' });
+  // Gerçek KV'deki gibi: okuma ile yazma arasına başka bir istek girsin
+  const realGet = env.EVRE_KV.get.bind(env.EVRE_KV);
+  let gate;
+  const opened = new Promise((r) => { gate = r; });
+  env.EVRE_KV.get = async (k, t) => { const v = await realGet(k, t); if (k === `sh:${id}`) await opened; return v; };
+  const box = { n: 'AAAAAAAAAAAAAAAA', ct: 'yeni-ozet' };
+  const p1 = call(env, '/api/share/put', { ...o, box });
+  const p2 = call(env, '/api/share/alerts', { ...o, alerts: [{ at: Date.now() + 60000, box }] });
+  await new Promise((r) => setTimeout(r, 10));
+  gate();
+  assert.equal((await p1).status, 200);
+  assert.equal((await p2).status, 200);
+  env.EVRE_KV.get = realGet;
+  assert.equal(JSON.parse(env.store.get(`sh:${id}:s`)).ct, 'yeni-ozet');
+  assert.equal(JSON.parse(env.store.get(`sh:${id}:a`)).length, 1);
+});
+
+test('eski tek kayıtlı kanal ve abonelik yeni düzene taşınıyor', async () => {
+  const env = fakeEnv();
+  const id = 'eski-kanal-123456789';
+  const ownerToken = 'sahip-jetonu-1234567890';
+  env.store.set(`sh:${id}`, JSON.stringify({ ownerHash: crypto.createHash('sha256').update(ownerToken).digest('hex'), partnerHash: 'x', summary: { n: 'a', ct: 'eski', at: 1 }, notes: [{ from: 'p', n: 'b', ct: 'not', at: 2 }], subs: { p: 'partnerabonelik12' }, joinedAt: 5, created: 1 }));
+  const r = await (await call(env, '/api/share/get', { id, token: ownerToken })).json();
+  assert.equal(r.summary.ct, 'eski');
+  assert.equal(r.notes.length, 1);
+  assert.equal(r.joinedAt, 5);
+  assert.equal(env.store.get(`sh:${id}:p`), 'partnerabonelik12');
+  assert.equal(JSON.parse(env.store.get(`sh:${id}`)).summary, undefined);
+  const base = { id: 'eskiabonelik1234', token: 'tok-tok-tok-tok-tok-123' };
+  env.store.set(`sub:${base.id}`, JSON.stringify({ tokenHash: crypto.createHash('sha256').update(base.token).digest('hex'), tz: 'Europe/Istanbul', times: [], logged: '2026-12-01', sent: { date: '2026-12-01', ks: [0] } }));
+  assert.equal((await call(env, '/api/alerts', { ...base, alerts: [] })).status, 200);
+  assert.equal(env.store.get(`lg:${base.id}`), '2026-12-01');
+  assert.equal(JSON.parse(env.store.get(`sub:${base.id}`)).sent, undefined);
 });

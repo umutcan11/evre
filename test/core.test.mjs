@@ -29,8 +29,10 @@ test('tasarımdaki örnek veri', () => {
   assert.equal(r.cycleLength, 29);
   assert.equal(r.cycleDay, 12);
   assert.equal(iso(r.current.next), '2026-12-17');
-  assert.equal(iso(r.current.nextFrom), '2026-12-16');
-  assert.equal(iso(r.current.nextTo), '2026-12-18');
+  // %80 öngörü aralığı: sapma 0,7 gün ama 5 döngü az, model ±2 veriyor
+  assert.equal(iso(r.current.nextFrom), '2026-12-15');
+  assert.equal(iso(r.current.nextTo), '2026-12-19');
+  assert.equal(r.stats.rangeSource, 'model');
   assert.equal(iso(r.current.ovulation), '2026-12-04'); // 17 Ara - 13
   assert.equal(iso(r.current.fertileFrom), '2026-11-29');
   assert.equal(r.inFertile, true);
@@ -63,11 +65,11 @@ test('çift giriş kısa döngü sayılıyor', () => {
   assert.equal(cycles[0].used, false);
 });
 
-test('tek kayıtla varsayılan kullanılıyor ve güven düşük', () => {
+test('tek kayıtla nüfus ortalaması kullanılıyor ve aralık geniş', () => {
   const r = predict(P('2026-11-01'), D('2026-11-10'));
-  assert.equal(r.cycleLength, 28);
+  assert.equal(r.cycleLength, 29); // Bull 2019: 29,3
   assert.equal(r.stats.confidence, 'dusuk');
-  assert.equal(r.current.nextTo - r.current.nextFrom, 8);
+  assert.equal(r.current.nextTo - r.current.nextFrom, 14); // ±7: kişiler arası fark büyük
 });
 
 test('kullanıcının söylediği tipik döngü kullanılıyor', () => {
@@ -213,4 +215,37 @@ test('belirti haritası: reglden önceki günler ve ilk günler hizalanıyor', (
   assert.equal(kramp.cells[col(1)], 3);
   assert.equal(kramp.cells[col(3)], 0);
   assert.equal(m.rows.find((x) => x.key === 'sivilce'), undefined);
+});
+
+// ---------- uzunluk modeli ve geriye dönük sınama ----------
+import { lengthModel, backtest } from '../core.js';
+
+test('büzülme: az veride nüfus ortalamasına çekiyor, çok veride kişinin kendi değeri', () => {
+  const one = lengthModel([35]);
+  assert.ok(one.mean > 32 && one.mean < 34, `tek döngü 35 → ${one.mean}`);
+  const six = lengthModel([35, 35, 35, 35, 35, 35]);
+  assert.equal(Math.round(six.mean), 35);
+  assert.ok(six.weight > 0.95);
+  // Kullanıcının kendi beyanı daha güçlü bir başlangıç noktası
+  assert.equal(Math.round(lengthModel([], 32).mean), 32);
+  assert.ok(lengthModel([], 32).predSd < lengthModel([]).predSd);
+});
+
+test('geriye dönük sınama: düzenli döngüde gerçek hatalar ve aralık', () => {
+  // 28, 29, 28, 30, 28, 29, 28, 29, 28 günlük döngüler
+  const lens = [28, 29, 28, 30, 28, 29, 28, 29, 28];
+  const starts = [D('2026-01-01')];
+  for (const l of lens) starts.push(starts[starts.length - 1] + l);
+  const periods = starts.map((n) => ({ start: iso(n) }));
+  const bt = backtest(periods);
+  assert.equal(bt.length, lens.length);
+  assert.equal(bt[0].cyclesBefore, 0);
+  // İlk tahmin nüfus ortalamasıyla (29), gerçek 28: 1 gün erken geldi
+  assert.equal(bt[0].error, -1);
+  const r = predict(periods, starts[starts.length - 1] + 3);
+  assert.equal(r.stats.rangeSource, 'gecmis');
+  // Olgun tahminlerin (3+ döngüyle) hataları 2, -1, 1, -1, 0, -1. %80 sınırı 2 gün: ±2
+  assert.equal(r.current.nextTo - r.current.nextFrom, 4);
+  assert.equal(r.stats.backtest.hits, 8);
+  assert.ok(r.stats.backtest.mae < 1.5);
 });

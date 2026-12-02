@@ -5,13 +5,14 @@
 export const DAY_MS = 86400000;
 
 // Varsayılanlar ve nedenleri:
-// cycleLength 28: hiç döngü verisi yokken başlangıç değeri. İlk gerçek döngüden sonra kullanılmaz.
+// cycleLength 29: hiç döngü verisi yokken başlangıç. Bull ve ark. (2019) ortalaması 29,3 gün.
+//   Kullanıcı kendi tipik döngüsünü girdiyse (cyclePrior) o kullanılır. Veri geldikçe etkisi azalır (aşağıda lengthModel).
 // periodLength 5: kullanıcı regl bitişini girmediyse.
 // lutealLength 13: yumurtlamadan sonraki regle kadar geçen süre. Bull ve ark. (2019, 612 bin döngü) ortalaması 12,4 gün.
 // lutealSd 2.5: aynı çalışmada %95 aralık 7-17 gün. Yumurtlama belirsizliğine eklenir.
 // maxCycles 6: tahminde kullanılan son geçerli döngü sayısı. Eski döngüler bugünkü durumu temsil etmeyebilir.
 export const DEFAULTS = Object.freeze({
-  cycleLength: 28,
+  cycleLength: 29,
   periodLength: 5,
   lutealLength: 13,
   lutealSd: 2.5,
@@ -105,6 +106,67 @@ export function analyzeCycles(periods) {
   return { periods: ps, cycles, reference: ref };
 }
 
+// ---------- döngü uzunluğu modeli ----------
+
+// Az veride tek bir döngünün medyanı çok oynaktır. Kişinin ortalaması nüfus ortalamasına doğru
+// "büzülür" (normal-normal model, ampirik Bayes):
+//   döngüler ~ N(μ, σ²), μ ~ N(μ0, τ²)
+//   μ0 = 29,3 gün, τ ≈ 4,5 gün: Bull ve ark. (2019) döngülerin yayılımı yaklaşık 5,5 gün,
+//        kişi içi değişim ortalaması 2,9 gün. Kişiler arası kısım √(5,5² − 2,9²) ≈ 4,6.
+//   Kullanıcı kendi tipik döngüsünü verdiyse μ0 o olur, τ = 3 (kendi beyanı daha bilgili).
+//   σ: kişinin kendi sapması, 1 sanal gözlemle 3 güne doğru düzeltilir (2 döngüyle sapma güvenilmez).
+// Tahmin aralığı %80 öngörü aralığıdır: ±1,28 × √(σ² + μ'nün belirsizliği).
+export const POP = Object.freeze({ mean: 29.3, tau: 4.5, sigma: 3, userTau: 3, nu0: 1 });
+const Z80 = 1.2816;
+
+export function lengthModel(xs, priorMean) {
+  const mu0 = priorMean || POP.mean;
+  const tau2 = (priorMean ? POP.userTau : POP.tau) ** 2;
+  const n = xs.length;
+  const sig2 = n >= 2 ? ((n - 1) * stdev(xs) ** 2 + POP.nu0 * POP.sigma ** 2) / (n - 1 + POP.nu0) : POP.sigma ** 2;
+  const center = n ? median(xs) : mu0;
+  const prec = n / sig2 + 1 / tau2;
+  const mean = (n * center / sig2 + mu0 / tau2) / prec;
+  return { mean, sigma: Math.sqrt(sig2), predSd: Math.sqrt(sig2 + 1 / prec), weight: n / sig2 / prec };
+}
+
+// Gün olarak tam sayı aralık: ±h gün, sürekli dağılımda |x| ≤ h + 0,5 demek.
+const halfFor = (sd) => clamp(Math.ceil(Z80 * sd - 0.5), 1, 10);
+
+// Geriye dönük sınama: her geçmiş döngünün başında, o güne kadarki veriyle ne tahmin edilirdi?
+// Sadece güvenilen döngüler (normal ya da onaylanmış) sınanır. Unutulmuş kayıt şüphesi olanlar sınanmaz.
+export function backtest(periods, settings = {}, days = []) {
+  const { periods: ps, cycles } = analyzeCycles(periods);
+  const out = [];
+  for (let j = 0; j < cycles.length; j++) {
+    if (!cycles[j].used) continue;
+    const before = days.filter((d) => d && typeof d.date === 'string' && toDayNum(d.date) < ps[j].s);
+    const r = predict(ps.slice(0, j + 1), ps[j].s, { ...settings, calibrate: false }, before);
+    if (r.state !== 'tamam') continue;
+    const actual = ps[j + 1].s;
+    out.push({
+      start: ps[j].start,
+      predicted: r.current.next,
+      from: r.current.nextFrom,
+      to: r.current.nextTo,
+      actual,
+      error: actual - r.current.next,
+      inRange: actual >= r.current.nextFrom && actual <= r.current.nextTo,
+      cyclesBefore: r.stats.usedCycles,
+    });
+  }
+  return out;
+}
+
+// Geçmiş en az 5 tahminin hataları varsa aralık bunlardan kurulur (uyumlu/konformal tahmin):
+// son 8 mutlak hatanın ⌈0,8·(m+1)⌉. küçüğü. Böylece aralık bu kişinin gerçek isabetine göre ayarlanır.
+const CONFORMAL_MIN = 5;
+function conformalHalf(errors) {
+  const res = errors.map(Math.abs).sort((a, b) => a - b);
+  const idx = Math.min(res.length - 1, Math.ceil(0.8 * (res.length + 1)) - 1);
+  return clamp(res[idx], 1, 10);
+}
+
 // ---------- tahmin ----------
 
 function confidenceLabel(n, sd) {
@@ -192,13 +254,29 @@ export function predict(periods, today, settings = {}, days = []) {
   const usedLengths = cycles.filter((c) => c.used).map((c) => c.length).slice(-cfg.maxCycles);
   const n = usedLengths.length;
   const sd = stdev(usedLengths);
-  const length = n ? Math.round(median(usedLengths)) : cfg.cycleLength;
+  // Kullanıcının kendi söylediği tipik döngü (varsa) başlangıç noktasıdır. Yoksa nüfus ortalaması.
+  const priorMean = Number(settings.cyclePrior || settings.cycleLength) > 0 ? Number(settings.cyclePrior || settings.cycleLength) : null;
+  const lm = lengthModel(usedLengths, priorMean);
+  const length = Math.round(lm.mean);
 
-  // Aralığın yarı genişliği. Az veride bilerek geniş tutulur.
-  let half;
-  if (n >= 3) half = clamp(Math.ceil(sd), 1, 7);
-  else if (n >= 1) half = 3;
-  else half = 4;
+  // Aralığın yarı genişliği: önce modelden, yeterli geçmiş tahmin varsa gerçek hatalardan.
+  let half = halfFor(lm.predSd);
+  let rangeSource = 'model';
+  let bt = [];
+  if (settings.calibrate !== false) {
+    bt = backtest(periods, settings, days);
+    // Aralık sadece en az 3 döngülük veriyle yapılmış tahminlerin hatalarından kurulur.
+    // İlk tahminler az veriyle yapıldığı için daha kötüdür, bugünkü durumu temsil etmez.
+    const mature = bt.filter((b) => b.cyclesBefore >= 3).slice(-8);
+    if (mature.length >= CONFORMAL_MIN) { half = conformalHalf(mature.map((b) => b.error)); rangeSource = 'gecmis'; }
+  }
+  const recentBt = bt.slice(-8);
+  const btStats = recentBt.length ? {
+    m: recentBt.length,
+    mae: recentBt.reduce((a, b) => a + Math.abs(b.error), 0) / recentBt.length,
+    bias: recentBt.reduce((a, b) => a + b.error, 0) / recentBt.length,
+    hits: recentBt.filter((b) => b.inRange).length,
+  } : null;
 
   const ended = ps.filter((p) => p.e !== null && p.e >= p.s).map((p) => p.e - p.s + 1);
   const periodLen = ended.length ? Math.round(median(ended)) : cfg.periodLength;
@@ -283,11 +361,15 @@ export function predict(periods, today, settings = {}, days = []) {
     stats: {
       usedCycles: n,
       stdev: sd,
+      personalWeight: lm.weight,
+      rangeSource,
+      backtest: btStats,
       confidence,
       ovulationConfidence,
       ovulationSource,
     },
     cycles,
+    backtest: bt,
   };
 }
 

@@ -48,7 +48,8 @@ const CONF = { dusuk: 'düşük güven', orta: 'orta güven', yuksek: 'yüksek g
 const DOT = { regl: '#E0725A', folikuler: '#7E74C9', dogurgan: '#5CC5AE', luteal: '#A99CF0', gec: '#F0BE7A' };
 
 const coreSettings = () => ({
-  cycleLength: Number(state.settings.cycleLength) || DEFAULTS.cycleLength,
+  // Kullanıcının kendi söylediği tipik döngü. Söylemediyse nüfus ortalaması kullanılır.
+  cyclePrior: Number(state.settings.cycleLength) || null,
   lutealLength: Number(state.settings.lutealLength) || DEFAULTS.lutealLength,
 });
 const notifyCfg = () => ({ ...DEFAULT_NOTIFY, ...(state.settings.notify || {}) });
@@ -503,6 +504,11 @@ function statsHtml(r) {
     const pl = Math.round(median(ended));
     rows.push(['Regl süresi', 'normal aralık en fazla 8 gün', `${pl} gün`, pl <= 8 ? ok('Normal') : warn('Uzun')]);
   }
+  const bt = r.stats.backtest;
+  if (bt && bt.m >= 2) {
+    const mae = bt.mae < 0.5 ? 'tam' : `±${bt.mae.toFixed(1).replace('.', ',')} gün`;
+    rows.push(['Tahmin isabeti', `son ${bt.m} tahminin ortalama sapması`, mae, bt.hits / bt.m >= 0.7 ? ok(`${bt.hits}/${bt.m} aralıkta`) : warn(`${bt.hits}/${bt.m} aralıkta`)]);
+  }
   const maxL = Math.max(45, ...lens, r.cycleDay);
   const h = (v) => `${(v / maxL) * 100}%`;
   const bars = used.map((c) => `<div class="b ${c.length < 24 || c.length > 38 ? 'out' : ''}"><span>${c.length}</span><i style="height:${h(c.length)}"></i></div>`).join('')
@@ -554,10 +560,11 @@ function viewOnboarding() {
 }
 
 function shareAskHtml() {
+  if (legacyShare()) return `<section class="section">${legacyNoticeHtml()}</section>`;
   if (!serverReady() || isSharing() || state.settings.shareAsked) return '';
   return `<section class="group" style="padding:18px;display:flex;flex-direction:column;gap:12px" aria-labelledby="sa-h">
     <div class="row" style="gap:10px;color:var(--mor)">${ICON.biz}<h2 id="sa-h" style="font-size:19px;color:var(--murekkep)">Partnerinle paylaşmak ister misin?</h2></div>
-    <p class="small muted">Döngünü, regl tahminini ve günlük kaydını partnerin kendi telefonunda görür. Regl yaklaşınca ona da haber gider. Birbirinize not yazabilirsiniz. Her şey uçtan uca şifreli. İstediğin an kapatabilirsin.</p>
+    <p class="small muted">Partnerin kendi telefonunda döngünün gününü, regl tahminini, doğurgan pencereni, günlük kaydını ve belirtilerini görür. Regl yaklaşınca, başlayınca ve gecikince ona da haber gider. Birbirinize not yazabilirsiniz. Her şey uçtan uca şifreli. İstediğin an kapatabilirsin.</p>
     <div class="row"><button class="btn primary" style="flex:1" data-act="share-quick">Paylaş</button><button class="btn" style="flex:1" data-act="share-later">Şimdilik hayır</button></div>
   </section>`;
 }
@@ -607,9 +614,15 @@ function viewCalendar(r) {
   if (ok) {
     rows.push(`<button class="hist-row" data-act="edit-period" data-start="${ps[ps.length - 1].start}" aria-label="Son regl kaydını düzenle"><span class="when">${shortStart(ps[ps.length - 1].start, today)}</span><div class="bar"><i style="width:${(r.cycleDay / maxLen) * 100}%;background:repeating-linear-gradient(135deg,var(--lavanta) 0 3px,transparent 3px 7px)"></i></div><span class="len muted" style="font-weight:600">şu an</span></button>`);
   }
+  const btBy = new Map((ok ? r.backtest : []).map((b) => [b.start, b]));
+  const btText = (b) => (b.error === 0 ? 'tahmin tam tuttu' : `regl tahminden ${Math.abs(b.error)} gün ${b.error > 0 ? 'geç' : 'erken'} geldi`);
   cyc.slice().reverse().forEach((c) => {
     const color = c.used ? (c.status === 'ok' ? 'var(--lavanta)' : 'var(--amber)') : '#C9C4DC';
-    const extra = c.peak ? `<span class="xs muted" style="display:block">doruk ${dms(toDayNum(c.peak))}${c.luteal ? `, luteal ${c.luteal} gün` : ''}</span>` : '';
+    const b = btBy.get(c.start);
+    const bits = [];
+    if (c.peak) bits.push(`doruk ${dms(toDayNum(c.peak))}${c.luteal ? `, luteal ${c.luteal} gün` : ''}`);
+    if (b) bits.push(btText(b));
+    const extra = bits.length ? `<span class="xs muted" style="display:block">${bits.join('<br>')}</span>` : '';
     rows.push(`<button class="hist-row" data-act="edit-period" data-start="${c.start}" aria-label="${dm(toDayNum(c.start))} başlayan regl kaydını düzenle"><span class="when">${shortStart(c.start, today)}${extra}</span><div class="bar"><i style="width:${(c.length / maxLen) * 100}%;background:${color}"></i></div><span class="len">${c.length} gün</span></button>`);
     if (!c.used && STATUS[c.status]) {
       const idx = ps.findIndex((p) => p.start === c.start);
@@ -731,7 +744,7 @@ function viewSettings(r) {
     <section class="section"><h3>Simge rozeti</h3><div class="group"><div class="item"><span class="t"><span>Ana ekran simgesinde</span><span class="xs muted">Bildirim izni verildiğinde görünür.</span></span>
       <div class="seg">${[['gun', 'Döngü günü'], ['kalan', 'Regle kalan'], ['kapali', 'Kapalı']].map(([v, t]) => `<button data-act="badge" data-v="${v}" aria-pressed="${badge === v}">${t}</button>`).join('')}</div></div></div></section>
     <section class="section"><h3>Tahmin</h3><div class="group">
-      <div class="item"><label class="t" for="s-cycle"><span>Tipik döngü</span><span class="xs muted">Sadece tamamlanmış döngü yokken kullanılır.</span></label><input type="number" id="s-cycle" inputmode="numeric" min="20" max="45" data-setting="cycleLength" value="${st.cycleLength || DEFAULTS.cycleLength}"></div>
+      <div class="item"><label class="t" for="s-cycle"><span>Tipik döngü</span><span class="xs muted">${st.cycleLength ? 'Senin söylediğin değer. İlk döngülerde başlangıç noktası, döngü kaydı arttıkça etkisi azalır.' : 'Girmezsen 29 gün kullanılır (612 bin döngülük çalışmanın ortalaması). Döngü kaydı arttıkça etkisi azalır.'}</span></label><input type="number" id="s-cycle" inputmode="numeric" min="20" max="45" data-setting="cycleLength" value="${st.cycleLength || DEFAULTS.cycleLength}"></div>
       <div class="item"><label class="t" for="s-lut"><span>Luteal süre</span><span class="xs muted">${lut && lut.learned ? `Şu an ölçülen kişisel değer kullanılıyor: ${lut.days} gün.` : 'Varsayılan 13 gün. Akıntıyla iki döngü doğrulanınca kişisel değer otomatik kullanılır.'}</span></label><input type="number" id="s-lut" inputmode="numeric" min="9" max="17" data-setting="lutealLength" value="${st.lutealLength || DEFAULTS.lutealLength}"></div>
     </div></section>
     <section class="section"><h3>Partner paylaşımı</h3><div class="group"><div class="item"><span class="t"><span>${isSharing() ? 'Açık' : 'Kapalı'}</span><span class="xs muted">${isSharing() ? 'Neleri paylaştığını, bildirimleri ve notları Biz sekmesinden yönetirsin.' : 'Açınca partnerin döngünü kendi telefonunda görür. İstediğin an kapatabilirsin.'}</span></span><a class="btn" href="#/biz">Biz’e git</a></div></div></section>
@@ -742,7 +755,7 @@ function viewSettings(r) {
         <div class="row"><button class="btn" data-act="export">İndir</button><label class="btn" style="cursor:pointer">Yükle<input type="file" accept="application/json,.json" data-act="import" class="visually-hidden"></label></div></div>
       <div class="item"><span class="t"><span>Tüm verileri sil</span></span><button class="btn danger" data-act="ask-wipe">Sil</button></div>
     </div></section>
-    <section class="section"><h3>Tahmin nasıl yapılıyor?</h3><div class="group" style="padding:16px 18px"><p class="small muted">Sonraki regl, son 6 döngünün ortanca uzunluğundan hesaplanır. Normalden çok sapan bir döngü, sen onaylayana kadar hesaba katılmaz. Akıntıda doruk gün doğrulanınca, yani en kaygan günden sonra 3 gün daha kuru ya da yapışkan geçince, yumurtlama o gün kabul edilir ve sonraki regl “doruk gün + luteal süre” olarak yeniden hesaplanır. Doğurgan pencere yumurtlamadan 5 gün önce başlar, 1 gün sonra biter.</p></div></section>
+    <section class="section"><h3>Tahmin nasıl yapılıyor?</h3><div class="group" style="padding:16px 18px"><p class="small muted">Sonraki regl, son 6 döngünün ortanca uzunluğundan hesaplanır. Az döngü varken bu değer 29 güne (ya da senin söylediğin tipik döngüye) doğru çekilir, çünkü bir iki döngü tek başına yanıltıcı olabilir. Döngü sayısı arttıkça kendi verin ağır basar. Tarih aralığı %80 olasılıkla tutacak şekilde kurulur. En az 3 döngülük veriyle yapılmış 5 geçmiş tahmin olunca aralık bu tahminlerin gerçek hatalarına göre ayarlanır. Normalden çok sapan bir döngü, sen onaylayana kadar hesaba katılmaz. Akıntıda doruk gün doğrulanınca, yani en kaygan günden sonra 3 gün daha kuru ya da yapışkan geçince, yumurtlama o gün kabul edilir ve sonraki regl “doruk gün + luteal süre” olarak yeniden hesaplanır. Doğurgan pencere yumurtlamadan 5 gün önce başlar, 1 gün sonra biter.</p></div></section>
     <div class="row" style="justify-content:center"><span class="note" style="padding:0">Evre ${VERSION}</span><button class="btn link" data-act="whatsnew">Neler yeni?</button></div>`;
 }
 
@@ -915,8 +928,16 @@ const SHARE_PICKS = [
   ['dogurgan', 'Doğurgan pencere ve yumurtlama', 'Tahmini ya da akıntıyla doğrulanmış'],
   ['gunluk', 'Bugünkü kayıt', 'O günün akıntı, kanama ve belirti kaydı'],
 ];
-// Paylaşım açılınca her şey görünür. Sahibi istediğini tek tek kapatabilir.
+// Paylaşım açıksa her şey görünür. Tek kontrol paylaşımı açıp kapatmak.
 const DEFAULT_PICKS = { tahmin: true, evre: true, dogurgan: true, gunluk: true };
+// 0.7.0'dan önce paylaşımı daha az bilgiyle açanlar: sahibi onaylayana kadar eski seçimleri geçerli kalır.
+const legacyShare = () => {
+  const s = state.settings.share;
+  if (!s || !s.on || s.allAck) return false;
+  return (s.picks && Object.values(s.picks).some((v) => v === false)) || s.notifyPartner === false;
+};
+const effectivePicks = () => (legacyShare() ? { ...DEFAULT_PICKS, ...state.settings.share.picks } : { ...DEFAULT_PICKS });
+const partnerAlertsOn = () => isSharing() && !(legacyShare() && state.settings.share.notifyPartner === false);
 
 function channelRef() {
   if (isPartner()) { const p = state.settings.partner; return { id: p.id, key: p.key, token: p.token, me: 'p' }; }
@@ -952,14 +973,16 @@ async function refreshBiz(force) {
   } finally {
     state.bizBusy = false;
     state.bizFetchedAt = Date.now();
-    if (!state.sheet && !document.getElementById('note-text')?.value) render();
+    // Kullanıcı bir şey yazarken ekranı yeniden çizme, yazdığı kaybolmasın
+    const typing = document.activeElement && ['INPUT', 'TEXTAREA'].includes(document.activeElement.tagName);
+    if (!state.sheet && !typing && !document.getElementById('note-text')?.value) render();
   }
 }
 
 // Partnerin göreceği özet: sadece seçilen bilgiler, tarih olarak (gün farkını partnerin telefonu hesaplar)
 function shareSummary(r, all) {
   const s = state.settings.share || {};
-  const picks = all ? { tahmin: true, evre: true, dogurgan: true, gunluk: true } : { ...DEFAULT_PICKS, ...(s.picks || {}) };
+  const picks = all ? { ...DEFAULT_PICKS } : effectivePicks();
   const out = { v: 1, name: all ? '' : s.myName || '', picks };
   if (r.state !== 'tamam') return out;
   const c = r.current;
@@ -975,19 +998,21 @@ function shareSummary(r, all) {
 }
 
 async function maybePublish(r) {
-  const s = state.settings.share;
   if (!serverReady()) return;
-  // Gönderim sürerken bir değişiklik olduysa bitince bir kez daha denenir
+  // Aynı anda iki gönderim olmasın: eskisi sonra varırsa sunucuda eski özet kalır.
+  // Gönderim sürerken bir değişiklik olduysa bitince bir kez daha denenir.
   if (state.publishBusy) { state.publishAgain = true; return; }
-  const sum = shareSummary(r);
-  const h = await cloud.hashText(JSON.stringify(sum) + fromDayNum(todayNum()));
-  if (h === s.lastHash) return;
   state.publishBusy = true;
+  state.publishAgain = false;
   try {
+    const sum = shareSummary(r);
+    const h = await cloud.hashText(JSON.stringify(sum) + fromDayNum(todayNum()));
+    if (!isSharing() || h === state.settings.share.lastHash) return;
+    const s = state.settings.share;
     await biz.publish({ id: s.id, key: s.key, ownerToken: s.ownerToken }, { ...sum, at: Date.now() });
-    await saveSettings({ share: { ...state.settings.share, lastHash: h, lastAt: Date.now(), err: '' } });
+    if (isSharing() && state.settings.share.id === s.id) await saveSettings({ share: { ...state.settings.share, lastHash: h, lastAt: Date.now(), err: '' } });
   } catch (e) {
-    await saveSettings({ share: { ...state.settings.share, err: e.message || 'Paylaşım güncellenemedi.' } });
+    if (isSharing()) await saveSettings({ share: { ...state.settings.share, err: e.message || 'Paylaşım güncellenemedi.' } });
   } finally {
     state.publishBusy = false;
     if (state.publishAgain && isSharing()) { state.publishAgain = false; maybePublish(runPrediction()); }
@@ -999,11 +1024,11 @@ let widgetBusy = false;
 async function maybePublishWidget(r, force) {
   const wd = state.settings.widget;
   if (!wd || !serverReady() || widgetBusy) return;
-  const sum = shareSummary(r, true);
-  const h = await cloud.hashText(JSON.stringify(sum) + fromDayNum(todayNum()));
-  if (!force && h === wd.lastHash) return;
   widgetBusy = true;
   try {
+    const sum = shareSummary(r, true);
+    const h = await cloud.hashText(JSON.stringify(sum) + fromDayNum(todayNum()));
+    if (!force && h === wd.lastHash) return;
     await biz.publish(wd, { ...sum, at: Date.now() });
     await saveSettings({ widget: { ...state.settings.widget, lastHash: h } });
   } catch { /* sonra tekrar denenir */ } finally { widgetBusy = false; }
@@ -1053,8 +1078,8 @@ async function syncAlerts(r) {
     let n = notifyCfg();
     const sh = state.settings.share || {};
     const ownOn = !!(n.enabled && n.id && state.settings.alertsOn !== false);
-    const partnerOn = isSharing() && sh.notifyPartner !== false;
-    const picks = { ...DEFAULT_PICKS, ...(sh.picks || {}) };
+    const partnerOn = partnerAlertsOn();
+    const picks = effectivePicks();
     const plan = planAlerts(r, { own: ownOn, partner: partnerOn, picks, name: sh.myName || '' });
     // Yeni regl başlangıcı: birkaç dakika sonra partnere "başladı" gider. Geri alınırsa listeden düşer.
     const sa = sh.startAlert;
@@ -1112,6 +1137,15 @@ function notesHtml(ch, d) {
     <span class="xs muted">Notlar uçtan uca şifreli. Sunucu içeriğini okuyamaz.</span></section>`;
 }
 
+function legacyNoticeHtml() {
+  const s = state.settings.share;
+  const hidden = SHARE_PICKS.filter(([k]) => s.picks && s.picks[k] === false).map(([, t]) => t.toLowerCase());
+  if (s.notifyPartner === false) hidden.push('bildirimler');
+  return `<div class="notice warn" style="display:flex;flex-direction:column;gap:10px">
+    <p class="small"><b>Paylaşım artık her şeyi kapsıyor.</b> Şu an partnerin şunları görmüyor: ${hidden.join(', ')}. Devam edersen bunlar da paylaşılır. İstemezsen paylaşımı kapatabilirsin.</p>
+    <div class="row"><button class="btn primary" style="flex:1" data-act="share-ack">Devam et</button><button class="btn" style="flex:1" data-act="biz-ask-close">Paylaşımı kapat</button></div></div>`;
+}
+
 function viewBiz() {
   const today = todayNum();
   const head = `${topBar(today)}<h2 style="font-size:28px">${isPartner() ? 'Notlar' : 'Biz'}</h2>`;
@@ -1141,19 +1175,19 @@ function viewBiz() {
   const d = state.bizData;
   const pname = esc(s.partnerName || 'Partnerin');
   const pnameMid = esc(s.partnerName || 'partnerin');
-  const picks = { ...DEFAULT_PICKS, ...(s.picks || {}) };
-  const sw = (on, k, label) => `<button class="switch" role="switch" aria-checked="${on}" data-act="biz-pick" data-k="${k}" aria-label="${label}"><span></span></button>`;
+  const picks = effectivePicks();
   const status = d && d.joinedAt
     ? `<div class="item"><span class="t"><span>${pname} bağlandı</span><span class="xs muted">Son güncelleme ${ago(s.lastAt)}</span></span><span class="badge ok">${ICON.check}Açık</span></div>`
-    : `<div class="item"><span class="t"><span>Bağlantı bekleniyor</span><span class="xs muted">Davet bağlantısını sadece ${pnameMid} ile paylaş. Bağlantıyı alan herkes seçtiğin bilgileri görebilir.</span></span></div>
+    : `<div class="item"><span class="t"><span>Bağlantı bekleniyor</span><span class="xs muted">Davet bağlantısını sadece ${pnameMid} ile paylaş. Bağlantıyı alan herkes aşağıdaki bilgileri görebilir.</span></span></div>
        <div class="item"><button class="btn" style="flex:1" data-act="biz-invite">Daveti gönder</button><button class="btn" style="flex:1" data-act="biz-copy">Bağlantıyı kopyala</button></div>`;
   return `${head}
     ${s.err ? `<div class="notice warn small">${esc(s.err)}</div>` : ''}
     <div class="group">${status}</div>
-    <section class="section"><h3>${pname} neleri görsün?</h3><div class="group">
-      ${SHARE_PICKS.map(([k, t, sub]) => `<div class="item"><span class="t"><span>${t}</span><span class="xs muted">${sub}</span></span>${sw(!!picks[k], k, t)}</div>`).join('')}
-      <div class="item"><span class="t"><span>Bildirim de gitsin</span><span class="xs muted">Regl yaklaşınca, başlayınca ve gecikince ${pnameMid} telefonundan haberdar olur. Sadece paylaştığın bilgilerle ilgili olanlar gider.</span></span><button class="switch" role="switch" aria-checked="${s.notifyPartner !== false}" data-act="biz-notify" aria-label="Partnere bildirim de gitsin"><span></span></button></div>
-    </div></section>
+    ${legacyShare() ? legacyNoticeHtml() : ''}
+    <section class="section"><h3>${pname} neleri görüyor?</h3><div class="group">
+      ${SHARE_PICKS.filter(([k]) => picks[k]).map(([, t, sub]) => `<div class="item"><span class="t"><span>${t}</span><span class="xs muted">${sub}</span></span><span class="badge ok">${ICON.check}</span></div>`).join('')}
+      ${partnerAlertsOn() ? `<div class="item"><span class="t"><span>Bildirimler</span><span class="xs muted">Regl yaklaşınca, başlayınca ve gecikince ${pnameMid} telefonundan haberdar olur.</span></span><span class="badge ok">${ICON.check}</span></div>` : ''}
+    </div><p class="xs muted" style="padding:8px 6px 0">Görmesini istemediğin bir şey olursa paylaşımı kapatabilirsin. Kapatınca sunucudaki her şey silinir.</p></section>
     <section class="section"><h3>Adlar</h3><div class="group">
       <div class="item"><label class="t" for="b-me"><span>Adın</span><span class="xs muted">Bildirimlerde ve notlarda görünür.</span></label><input id="b-me" class="text-in" data-bset="myName" value="${esc(s.myName || '')}" maxlength="24"></div>
       <div class="item"><label class="t" for="b-p"><span>Partnerinin adı</span></label><input id="b-p" class="text-in" data-bset="partnerName" value="${esc(s.partnerName || '')}" maxlength="24"></div>
@@ -1501,10 +1535,10 @@ async function onAct(el, ev) {
       break;
     }
     case 'share-later': await saveSettings({ shareAsked: true }); render(); break;
-    case 'biz-notify': {
+    case 'share-ack': {
       const s = state.settings.share;
-      await saveSettings({ share: { ...s, notifyPartner: s.notifyPartner === false } });
-      render(); break;
+      await saveSettings({ share: { ...s, picks: { ...DEFAULT_PICKS }, notifyPartner: true, allAck: true } });
+      render(); toast('Paylaşım güncellendi.'); break;
     }
     case 'share-quick': case 'biz-open': {
       if (a === 'share-quick') await saveSettings({ shareAsked: true });
@@ -1514,7 +1548,7 @@ async function onAct(el, ev) {
       const ch = biz.newChannel();
       try {
         await biz.openChannel(ch);
-        await saveSettings({ share: { on: true, ...ch, myName: me, partnerName: pn, picks: { ...DEFAULT_PICKS }, lastHash: '', lastAt: 0 } });
+        await saveSettings({ share: { on: true, ...ch, myName: me, partnerName: pn, picks: { ...DEFAULT_PICKS }, allAck: true, lastHash: '', lastAt: 0 } });
         state.bizData = null; state.bizFetchedAt = 0;
         if (a === 'share-quick') location.hash = '#/biz';
         render(); toast('Paylaşım açıldı. Şimdi daveti gönder.');
@@ -1530,13 +1564,6 @@ async function onAct(el, ev) {
       break;
     }
     case 'biz-copy': await navigator.clipboard.writeText(biz.inviteLink(state.settings.share)).then(() => toast('Bağlantı kopyalandı.')).catch(() => toast('Kopyalanamadı.')); break;
-    case 'biz-pick': {
-      const s = state.settings.share;
-      const picks = { ...DEFAULT_PICKS, ...(s.picks || {}) };
-      picks[el.dataset.k] = !picks[el.dataset.k];
-      await saveSettings({ share: { ...s, picks } });
-      render(); break;
-    }
     case 'biz-note': {
       const ta = document.getElementById('note-text');
       const text = ta.value.trim();

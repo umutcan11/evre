@@ -2,9 +2,21 @@
 // Yeni sürüm: VERSION'ı artır, listenin başına bir kayıt ekle.
 // notify: true olan sürümler bildirimi açık telefonlara bir kez "Evre güncellendi" bildirimi olarak gider.
 
-export const VERSION = '0.7.0';
+export const VERSION = '0.8.0';
 
 export const CHANGES = [
+  {
+    v: '0.8.0',
+    notify: true,
+    title: 'Daha isabetli tahmin',
+    items: [
+      'Az döngü varken tahmin 29 güne doğru çekiliyor. Bir iki döngü tek başına yanıltmıyor, veri arttıkça kendi döngün ağır basıyor.',
+      'Tarih aralığı %80 olasılıkla tutacak şekilde kuruluyor. Yeterli geçmiş olunca aralık senin gerçek tahmin hatalarına göre ayarlanıyor.',
+      'Ana ekranda tahmin isabeti, Takvim’de her döngüde tahminin kaç gün şaştığı görünüyor.',
+      'Biz ekranı sadeleşti: paylaşım açıksa her şey görünür, tek kontrol paylaşımı açıp kapatmak.',
+      'Aynı anda gelen iki güncellemede partnerin eski özeti görmesine ya da hatırlatmanın gereksiz gelmesine yol açan bir sunucu hatası düzeltildi.',
+    ],
+  },
   {
     v: '0.7.0',
     notify: true,

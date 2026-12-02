@@ -46,9 +46,11 @@ Yeni sürüm yayınlarken `sw.js` içindeki `VERSION` değerini artır, yoksa te
 ## Tahmin nasıl çalışıyor
 
 - Son 6 geçerli döngünün **medyanı** alınır. Tek bir uç değer sonucu kaydırmaz.
+- Az veride medyan nüfus ortalamasına doğru büzülür (normal-normal model). Ön bilgi: ortalama 29,3 gün, kişiler arası sapma 4,5 gün, kişi içi sapma 3 gün (Bull ve ark. 2019: döngülerin yayılımı yaklaşık 5,5 gün, kişi başına değişim ortalaması 2,9 gün). Kullanıcı tipik döngüsünü girdiyse ön ortalama o olur, sapması 3 gün. Kişinin kendi sapması 1 sanal gözlemle 3 güne doğru düzeltilir.
+- Aralık %80 öngörü aralığıdır: ±⌈1,28·√(σ² + ortalamanın belirsizliği) − 0,5⌉ gün, en az 1, en fazla 10.
+- Geriye dönük sınama: her geçmiş döngünün başında o güne kadarki veriyle ne tahmin edileceği hesaplanır. En az 3 döngülük veriyle yapılmış 5 ya da daha fazla tahmin varsa aralık bunların son 8'inin mutlak hatalarından kurulur (konformal tahmin: ⌈0,8·(m+1)⌉. küçük hata).
 - Medyandan 7 günden (ya da 3 MAD'den) fazla sapan döngü hesaba katılmaz. Medyanın 1,7 katından uzunsa "kayıt unutulmuş olabilir" diye sorulur (Li ve ark., 2021). Kullanıcı onaylarsa hesaba katılır.
 - 15 günden kısa döngü çift giriş sayılır.
-- Aralığın yarı genişliği döngülerin standart sapmasıdır (en az 1, en fazla 7 gün). 3'ten az döngü varsa ±3, hiç yoksa ±4.
 - Yumurtlama = sonraki regl − luteal süre (varsayılan 13 gün, Bull ve ark. 2019 ortalaması 12,4). Belirsizliğine luteal sürenin kendi sapması da (2,5 gün) eklenir.
 - Doğurgan pencere = yumurtlamadan 5 gün önce ile 1 gün sonrası.
 - Güven: 6+ döngü ve sapma ≤2 ise yüksek, 3+ döngü ve sapma ≤4 ise orta, diğer durumlarda düşük. Sadece takvime dayalı yumurtlama tahmini her zaman düşük güvenlidir.

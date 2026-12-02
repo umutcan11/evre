@@ -3,12 +3,19 @@
 // Bildiği tek şeyler: push aboneliği, saat dilimi, hatırlatma saatleri ve "bugün kayıt girildi mi".
 // Döngü ve sağlık verisi buraya hiç gelmez. Bildirim metnini telefondaki service worker yazar.
 //
-// KV anahtarları:
+// KV anahtarları. Her bilgi ayrı anahtarda: KV'de işlem (transaction) yok, aynı kaydı oku-değiştir-yaz
+// yapan iki istek birbirinin yazdığını silebilir. Ayrı anahtarlarda her yazan sadece kendi parçasını yazar.
 //   vapid          { publicKey, privateJwk }   ilk istekte üretilir
-//   sub:<id>       { tokenHash, subscription, tz, times, logged, sent: { date, ks }, alerts: [{ at, box }] }
-//   sh:<id>        partner kanalı: { ..., alerts: [{ at, box }] } partnerin aboneliğine gider
+//   sub:<id>       { tokenHash, subscription, tz, times }    sadece abone olurken yazılır
+//   lg:<id>        'YYYY-MM-DD'  bugün kayıt girildi (telefon yazar)
+//   snt:<id>       { date, ks }  bugün gönderilen hatırlatmalar (cron yazar)
+//   al:<id>        [{ at, box }] telefonun şifrelediği uyarılar (telefon yazar)
+//   als:<id>       son gönderilen uyarının zamanı (cron yazar)
+//   sh:<id>        partner kanalı: { ownerHash, partnerHash, created }
+//   sh:<id>:s      şifreli özet          sh:<id>:n  şifreli notlar      sh:<id>:j  partnerin katıldığı an
+//   sh:<id>:o/:p   tarafların bildirim aboneliği    sh:<id>:a  partnere uyarılar    sh:<id>:as  son gönderilen uyarı
 //
-// alerts: telefonun kendi şifrelediği uyarılar. Sunucu sadece gönderme anını bilir, içeriği açamaz.
+// Uyarılar: sunucu sadece gönderme anını bilir, içeriği açamaz.
 
 import { generateVapid, sendPush } from './webpush.js';
 import { VERSION, CHANGES } from '../../changelog.js';
@@ -64,11 +71,27 @@ function validTz(tz) {
   try { new Intl.DateTimeFormat('en-US', { timeZone: tz }); return typeof tz === 'string' && tz.length < 64; } catch { return false; }
 }
 
+// 0.8.0 öncesi tek kayıtta duran alanları ayrı anahtarlara taşı
+const LEGACY_SUB = ['logged', 'sent', 'alerts', 'lastTest'];
+async function migrateSub(env, id, rec) {
+  if (!rec || !LEGACY_SUB.some((k) => k in rec)) return rec;
+  const { logged, sent, alerts, lastTest, ...clean } = rec;
+  if (logged && !(await env.EVRE_KV.get(`lg:${id}`))) await env.EVRE_KV.put(`lg:${id}`, logged);
+  if (sent && !(await env.EVRE_KV.get(`snt:${id}`))) await env.EVRE_KV.put(`snt:${id}`, JSON.stringify(sent));
+  if (alerts && alerts.length && !(await env.EVRE_KV.get(`al:${id}`))) await env.EVRE_KV.put(`al:${id}`, JSON.stringify(alerts));
+  await env.EVRE_KV.put(`sub:${id}`, JSON.stringify(clean));
+  return clean;
+}
+
 async function authed(env, body) {
   if (!body || !ID.test(body.id || '') || typeof body.token !== 'string') return null;
   const rec = await env.EVRE_KV.get(`sub:${body.id}`, 'json');
   if (!rec || rec.tokenHash !== await sha256(body.token)) return null;
-  return rec;
+  return migrateSub(env, body.id, rec);
+}
+
+async function dropSub(env, id) {
+  await Promise.all(['sub', 'lg', 'snt', 'al', 'als'].map((p) => env.EVRE_KV.delete(`${p}:${id}`)));
 }
 
 // Saat dilimine göre yerel tarih ve gece yarısından beri geçen dakika
@@ -106,21 +129,17 @@ export function cleanAlerts(list, now = Date.now()) {
   return out.sort((x, y) => x.at - y.at);
 }
 
-// Vadesi gelenleri ayır. Çok gecikmiş olanlar gönderilmeden atılır.
-export function splitDue(alerts, now = Date.now()) {
-  const due = [], rest = [];
-  for (const a of alerts || []) {
-    if (a.at > now) rest.push(a);
-    else if (now - a.at <= ALERT_STALE) due.push(a);
-  }
-  return { due, rest };
+// Şimdi gönderilecekler: vakti gelmiş, daha önce gönderilmemiş (son gönderilenden sonra), çok da eskimemiş.
+// Liste telefonun malı, cron ona dokunmaz. Gönderildiği sadece "son gönderilen an" ile işaretlenir.
+export function dueAlerts(alerts, lastSent, now = Date.now()) {
+  return (alerts || []).filter((a) => a.at <= now && a.at > (lastSent || 0) && now - a.at <= ALERT_STALE);
 }
 
 async function deliver(env, id, rec, payload) {
   const vapid = await getVapid(env);
   const res = await sendPush(rec.subscription, payload, vapid, SUBJECT);
   if (res.status === 404 || res.status === 410) {
-    await env.EVRE_KV.delete(`sub:${id}`);
+    await dropSub(env, id);
     return 'silindi';
   }
   return res.status;
@@ -153,18 +172,17 @@ async function runReminders(env, now = new Date()) {
   do {
     const page = await env.EVRE_KV.list({ prefix: 'sub:', cursor });
     for (const key of page.keys) {
-      const rec = await env.EVRE_KV.get(key.name, 'json');
-      if (!rec) continue;
-      const due = dueReminder(rec, now);
-      const al = splitDue(rec.alerts, now.getTime());
-      const alertsChanged = (rec.alerts || []).length !== al.rest.length;
-      if (!due && !alertsChanged) continue;
-      const next = { ...rec };
-      if (due) next.sent = { date: due.date, ks: due.ks };
-      if (alertsChanged) next.alerts = al.rest;
-      await env.EVRE_KV.put(key.name, JSON.stringify(next));
       const id = key.name.slice(4);
-      for (const a of al.due) {
+      const rec = await migrateSub(env, id, await env.EVRE_KV.get(key.name, 'json'));
+      if (!rec) continue;
+      const [logged, sent, alerts, lastSent] = await Promise.all([
+        env.EVRE_KV.get(`lg:${id}`), env.EVRE_KV.get(`snt:${id}`, 'json'), env.EVRE_KV.get(`al:${id}`, 'json'), env.EVRE_KV.get(`als:${id}`),
+      ]);
+      const due = dueReminder({ ...rec, logged, sent }, now);
+      const dueA = dueAlerts(alerts, Number(lastSent) || 0, now.getTime());
+      if (due) await env.EVRE_KV.put(`snt:${id}`, JSON.stringify({ date: due.date, ks: due.ks }));
+      if (dueA.length) await env.EVRE_KV.put(`als:${id}`, String(Math.max(...dueA.map((a) => a.at))));
+      for (const a of dueA) {
         try { await deliver(env, id, rec, { kind: 'alert', c: 'o', box: a.box }); } catch (e) { console.log('uyarı hatası', e && e.message); }
       }
       if (due) {
@@ -185,15 +203,16 @@ async function runShareAlerts(env, now = new Date()) {
   do {
     const page = await env.EVRE_KV.list({ prefix: 'sh:', cursor });
     for (const key of page.keys) {
-      const rec = await env.EVRE_KV.get(key.name, 'json');
-      if (!rec || !rec.alerts || !rec.alerts.length) continue;
-      const al = splitDue(rec.alerts, now.getTime());
-      if (al.rest.length === rec.alerts.length) continue;
-      await env.EVRE_KV.put(key.name, JSON.stringify({ ...rec, alerts: al.rest }), { expirationTtl: SHARE_TTL });
-      const pid = rec.subs && rec.subs.p;
+      if (!key.name.endsWith(':a')) continue;
+      const base = key.name.slice(0, -2);
+      const [alerts, lastSent] = await Promise.all([env.EVRE_KV.get(key.name, 'json'), env.EVRE_KV.get(`${base}:as`)]);
+      const dueA = dueAlerts(alerts, Number(lastSent) || 0, now.getTime());
+      if (!dueA.length) continue;
+      await env.EVRE_KV.put(`${base}:as`, String(Math.max(...dueA.map((a) => a.at))), { expirationTtl: SHARE_TTL });
+      const pid = await env.EVRE_KV.get(`${base}:p`);
       const sub = pid ? await env.EVRE_KV.get(`sub:${pid}`, 'json') : null;
       if (!sub) continue;
-      for (const a of al.due) {
+      for (const a of dueA) {
         try { await deliver(env, pid, sub, { kind: 'alert', c: 'p', box: a.box }); } catch (e) { console.log('partner uyarısı', e && e.message); }
       }
     }
@@ -205,43 +224,67 @@ const SHARE_ID = /^[A-Za-z0-9_-]{16,32}$/;
 const SHARE_TTL = 120 * 24 * 3600;
 const validBox = (b, max) => b && typeof b.n === 'string' && b.n.length <= 20 && typeof b.ct === 'string' && b.ct.length <= max;
 
+// 0.8.0 öncesi kanallar tek kayıttı: parçalarını ayrı anahtarlara taşı
+async function migrateShare(env, key, rec) {
+  if (!rec || !['summary', 'notes', 'subs', 'joinedAt', 'alerts'].some((k) => k in rec)) return rec;
+  const { summary, notes, subs, joinedAt, alerts, ...clean } = rec;
+  const put = (k, v) => env.EVRE_KV.put(`${key}:${k}`, typeof v === 'string' ? v : JSON.stringify(v), { expirationTtl: SHARE_TTL });
+  if (summary) await put('s', summary);
+  if (notes && notes.length) await put('n', notes);
+  if (subs && subs.o) await put('o', subs.o);
+  if (subs && subs.p) await put('p', subs.p);
+  if (joinedAt) await put('j', String(joinedAt));
+  if (alerts && alerts.length) await put('a', alerts);
+  await env.EVRE_KV.put(key, JSON.stringify(clean), { expirationTtl: SHARE_TTL });
+  return clean;
+}
+
+const SHARE_PARTS = ['s', 'n', 'j', 'o', 'p', 'a', 'as'];
+
 async function share(env, action, body, origin) {
   if (!SHARE_ID.test(body.id || '')) return json({ error: 'kimlik' }, 400, origin);
   const key = `sh:${body.id}`;
-  const save = (rec) => env.EVRE_KV.put(key, JSON.stringify(rec), { expirationTtl: SHARE_TTL });
+  const kv = env.EVRE_KV;
+  const put = (part, v) => kv.put(part ? `${key}:${part}` : key, typeof v === 'string' ? v : JSON.stringify(v), { expirationTtl: SHARE_TTL });
 
   if (action === 'open') {
     if (typeof body.ownerToken !== 'string' || typeof body.partnerToken !== 'string' || body.ownerToken.length < 16 || body.partnerToken.length < 16) return json({ error: 'jeton' }, 400, origin);
     const ownerHash = await sha256(body.ownerToken);
-    const existing = await env.EVRE_KV.get(key, 'json');
+    const existing = await kv.get(key, 'json');
     if (existing && existing.ownerHash !== ownerHash) return json({ error: 'dolu' }, 409, origin);
-    if (!existing) await save({ ownerHash, partnerHash: await sha256(body.partnerToken), summary: null, notes: [], subs: {}, created: Date.now() });
+    if (!existing) await put('', { ownerHash, partnerHash: await sha256(body.partnerToken), created: Date.now() });
     return json({ ok: true }, 200, origin);
   }
 
-  const rec = await env.EVRE_KV.get(key, 'json');
+  const rec = await migrateShare(env, key, await kv.get(key, 'json'));
   if (!rec) return json({ error: 'kapalı' }, 404, origin);
   const h = typeof body.token === 'string' ? await sha256(body.token) : '';
   const role = h === rec.ownerHash ? 'o' : h === rec.partnerHash ? 'p' : null;
   if (!role) return json({ error: 'yetki' }, 403, origin);
 
   if (action === 'get') {
-    if (role === 'p' && !rec.joinedAt) { rec.joinedAt = Date.now(); await save(rec); }
-    return json({ role, summary: rec.summary, notes: rec.notes, joinedAt: rec.joinedAt || null }, 200, origin);
+    let [summary, notes, joinedAt] = await Promise.all([kv.get(`${key}:s`, 'json'), kv.get(`${key}:n`, 'json'), kv.get(`${key}:j`)]);
+    if (role === 'p' && !joinedAt) { joinedAt = String(Date.now()); await put('j', joinedAt); }
+    return json({ role, summary: summary || null, notes: notes || [], joinedAt: joinedAt ? Number(joinedAt) : null }, 200, origin);
   }
   if (action === 'put') {
     if (role !== 'o' || !validBox(body.box, 20000)) return json({ error: 'geçersiz' }, 400, origin);
-    rec.summary = { n: body.box.n, ct: body.box.ct, at: Date.now() };
-    await save(rec);
+    await put('s', { n: body.box.n, ct: body.box.ct, at: Date.now() });
+    // Sahibi düzenli yazdıkça kanal ve parçaları canlı kalır (kullanılmayan kanal 120 gün sonra silinir)
+    await put('', rec);
+    for (const part of ['j', 'o', 'p', 'n']) {
+      const v = await kv.get(`${key}:${part}`);
+      if (v !== null) await put(part, v);
+    }
     return json({ ok: true }, 200, origin);
   }
   if (action === 'note') {
     if (!validBox(body.box, 4000)) return json({ error: 'geçersiz' }, 400, origin);
-    rec.notes = [...(rec.notes || []), { from: role, n: body.box.n, ct: body.box.ct, at: Date.now() }].slice(-40);
-    await save(rec);
-    const other = rec.subs && rec.subs[role === 'o' ? 'p' : 'o'];
+    const notes = (await kv.get(`${key}:n`, 'json')) || [];
+    await put('n', [...notes, { from: role, n: body.box.n, ct: body.box.ct, at: Date.now() }].slice(-40));
+    const other = await kv.get(`${key}:${role === 'o' ? 'p' : 'o'}`);
     if (other) {
-      const sub = await env.EVRE_KV.get(`sub:${other}`, 'json');
+      const sub = await kv.get(`sub:${other}`, 'json');
       if (sub) { try { await deliver(env, other, sub, { kind: 'note' }); } catch (e) { console.log('not bildirimi', e && e.message); } }
     }
     return json({ ok: true }, 200, origin);
@@ -250,25 +293,23 @@ async function share(env, action, body, origin) {
     if (role !== 'o') return json({ error: 'yetki' }, 403, origin);
     const alerts = cleanAlerts(body.alerts);
     if (!alerts) return json({ error: 'geçersiz' }, 400, origin);
-    rec.alerts = alerts;
-    await save(rec);
+    await put('a', alerts);
     return json({ ok: true }, 200, origin);
   }
   if (action === 'link') {
     // Bu cihazın bildirim aboneliğini kanala bağla, böylece karşı taraf not yazınca haber gelir
     const sub = await authed(env, { id: body.subId, token: body.subToken });
     if (!sub) return json({ error: 'abonelik' }, 403, origin);
-    rec.subs = { ...(rec.subs || {}), [role]: body.subId };
-    await save(rec);
+    await put(role, body.subId);
     return json({ ok: true }, 200, origin);
   }
   if (action === 'leave') {
-    if (role === 'p') { rec.subs = { ...(rec.subs || {}), p: undefined }; rec.joinedAt = null; await save(rec); }
+    if (role === 'p') await Promise.all([kv.delete(`${key}:p`), kv.delete(`${key}:j`)]);
     return json({ ok: true }, 200, origin);
   }
   if (action === 'close') {
     if (role !== 'o') return json({ error: 'yetki' }, 403, origin);
-    await env.EVRE_KV.delete(key);
+    await Promise.all([kv.delete(key), ...SHARE_PARTS.map((p) => kv.delete(`${key}:${p}`))]);
     return json({ ok: true }, 200, origin);
   }
   return json({ error: 'bulunamadı' }, 404, origin);
@@ -295,7 +336,7 @@ export default {
       const times = Array.isArray(body.times) ? body.times.filter((t) => TIME.test(t)).slice(0, 4) : [];
       // Partner modunda hatırlatma yok: saat listesi boş olabilir (sadece not ve güncelleme bildirimleri)
       const key = `sub:${body.id}`;
-      const existing = await env.EVRE_KV.get(key, 'json');
+      const existing = await migrateSub(env, body.id, await env.EVRE_KV.get(key, 'json'));
       const tokenHash = await sha256(body.token);
       if (existing && existing.tokenHash !== tokenHash) return json({ error: 'yetki' }, 403, origin);
       const s = body.subscription;
@@ -335,27 +376,26 @@ export default {
 
     const rec = await authed(env, body);
     if (!rec) return json({ error: 'yetki' }, 403, origin);
-    const key = `sub:${body.id}`;
-
     if (url.pathname === '/api/logged') {
       if (!DATE.test(body.date || '')) return json({ error: 'tarih' }, 400, origin);
-      await env.EVRE_KV.put(key, JSON.stringify({ ...rec, logged: body.date }));
+      await env.EVRE_KV.put(`lg:${body.id}`, body.date);
       return json({ ok: true }, 200, origin);
     }
     if (url.pathname === '/api/alerts') {
       const alerts = cleanAlerts(body.alerts);
       if (!alerts) return json({ error: 'geçersiz' }, 400, origin);
-      await env.EVRE_KV.put(key, JSON.stringify({ ...rec, alerts }));
+      await env.EVRE_KV.put(`al:${body.id}`, JSON.stringify(alerts));
       return json({ ok: true }, 200, origin);
     }
     if (url.pathname === '/api/unsubscribe') {
-      await env.EVRE_KV.delete(key);
+      await dropSub(env, body.id);
       return json({ ok: true }, 200, origin);
     }
     if (url.pathname === '/api/test') {
       const nowMs = Date.now();
-      if (rec.lastTest && nowMs - rec.lastTest < 30000) return json({ error: 'çok sık' }, 429, origin);
-      await env.EVRE_KV.put(key, JSON.stringify({ ...rec, lastTest: nowMs }));
+      const last = Number(await env.EVRE_KV.get(`tst:${body.id}`)) || 0;
+      if (nowMs - last < 30000) return json({ error: 'çok sık' }, 429, origin);
+      await env.EVRE_KV.put(`tst:${body.id}`, String(nowMs), { expirationTtl: 3600 });
       const status = await deliver(env, body.id, rec, { kind: 'test' });
       return json({ ok: true, status }, 200, origin);
     }
