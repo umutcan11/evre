@@ -244,8 +244,9 @@ test('geriye dönük sınama: düzenli döngüde gerçek hatalar ve aralık', ()
   assert.equal(bt[0].error, -1);
   const r = predict(periods, starts[starts.length - 1] + 3);
   assert.equal(r.stats.rangeSource, 'gecmis');
-  // Olgun tahminlerin (3+ döngüyle) hataları 2, -1, 1, -1, 0, -1. %80 sınırı 2 gün: ±2
-  assert.equal(r.current.nextTo - r.current.nextFrom, 4);
+  // Olgun tahminlerin (3+ döngüyle) hataları 2, -1, 1, -1, 0, -1. %80'lik dilim 1 gün: ±1.
+  // (Eski kural en büyük hatayı, 2'yi alıyordu.)
+  assert.equal(r.current.nextTo - r.current.nextFrom, 2);
   assert.equal(r.stats.backtest.hits, 8);
   assert.ok(r.stats.backtest.mae < 1.5);
 });
@@ -284,4 +285,14 @@ test('olası doruklar kişisel luteal süreye katılmıyor', () => {
   const r = predict(periods, D('2026-10-28'), {}, days);
   assert.equal(r.luteal.learned, false);
   assert.ok(r.cycles.filter((c) => c.peakProbable).length === 2);
+});
+
+test('aralık uzun vadede daralıyor: tek kötü döngü aralığı aylarca şişirmiyor', () => {
+  // 20 döngü: hepsi 28-29, arada bir tane 33
+  const lens = [28, 29, 28, 29, 28, 29, 28, 29, 28, 29, 28, 29, 28, 29, 28, 33, 29, 28, 29, 28];
+  const starts = [D('2025-01-01')];
+  for (const l of lens) starts.push(starts[starts.length - 1] + l);
+  const r = predict(starts.map((n) => ({ start: iso(n) })), starts[starts.length - 1] + 2);
+  assert.equal(r.stats.rangeSource, 'gecmis');
+  assert.equal(r.current.nextTo - r.current.nextFrom, 2); // ±1
 });

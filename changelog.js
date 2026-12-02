@@ -2,9 +2,18 @@
 // Yeni sürüm: VERSION'ı artır, listenin başına bir kayıt ekle.
 // notify: true olan sürümler bildirimi açık telefonlara bir kez "Evre güncellendi" bildirimi olarak gider.
 
-export const VERSION = '0.10.0';
+export const VERSION = '0.10.1';
 
 export const CHANGES = [
+  {
+    v: '0.10.1',
+    notify: true,
+    title: 'Daha dar tahmin aralığı',
+    items: [
+      'Uzun süredir kayıt girenlerde tarih aralığı gereğinden genişti. Tek bir sapmalı döngü aralığı aylarca şişiriyordu.',
+      'Artık aralık son 24 tahminin gerçek hatalarına göre kuruluyor ve kayıt arttıkça daralıyor.',
+    ],
+  },
   {
     v: '0.10.0',
     notify: true,

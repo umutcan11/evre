@@ -119,11 +119,14 @@ export function analyzeCycles(periods) {
 export const POP = Object.freeze({ mean: 29.3, tau: 4.5, sigma: 3, userTau: 3, nu0: 1 });
 const Z80 = 1.2816;
 
-export function lengthModel(xs, priorMean) {
+// spreadXs: sapmayı tahmin etmek için daha uzun geçmiş (son 12 döngü). Merkez son 6 döngüden,
+// çünkü ortalama zamanla kayabilir. Sapma ise 6 döngüyle çok gürültülü ve öncül ona fazla ağır basıyordu.
+export function lengthModel(xs, priorMean, spreadXs = xs) {
   const mu0 = priorMean || POP.mean;
   const tau2 = (priorMean ? POP.userTau : POP.tau) ** 2;
   const n = xs.length;
-  const sig2 = n >= 2 ? ((n - 1) * stdev(xs) ** 2 + POP.nu0 * POP.sigma ** 2) / (n - 1 + POP.nu0) : POP.sigma ** 2;
+  const m = spreadXs.length;
+  const sig2 = m >= 2 ? ((m - 1) * stdev(spreadXs) ** 2 + POP.nu0 * POP.sigma ** 2) / (m - 1 + POP.nu0) : POP.sigma ** 2;
   const center = n ? median(xs) : mu0;
   const prec = n / sig2 + 1 / tau2;
   const mean = (n * center / sig2 + mu0 / tau2) / prec;
@@ -158,12 +161,17 @@ export function backtest(periods, settings = {}, days = []) {
   return out;
 }
 
-// Geçmiş en az 5 tahminin hataları varsa aralık bunlardan kurulur (uyumlu/konformal tahmin):
-// son 8 mutlak hatanın ⌈0,8·(m+1)⌉. küçüğü. Böylece aralık bu kişinin gerçek isabetine göre ayarlanır.
-const CONFORMAL_MIN = 5;
+// Geçmiş en az 6 tahminin hataları varsa aralık bunlardan kurulur: son 24 mutlak hatanın %80'lik dilimi
+// (⌈0,8·m⌉. küçük). Böylece aralık bu kişinin gerçek isabetine göre ayarlanır.
+// Not: 0.10.0'a kadar son 8 hata ve ⌈0,8·(m+1)⌉ kullanılıyordu. m ≤ 8 için bu hep en büyük hataya denk geliyor,
+// tek bir kötü döngü aralığı aylarca şişiriyordu. Simülasyonda uzun vadede %80 yerine %90-95 kapsıyor
+// ve kayıt arttıkça aralık daralacağına genişliyordu.
+const CONFORMAL_MIN = 6;
+const CONFORMAL_WINDOW = 24;
+const SPREAD_CYCLES = 12;
 function conformalHalf(errors) {
   const res = errors.map(Math.abs).sort((a, b) => a - b);
-  const idx = Math.min(res.length - 1, Math.ceil(0.8 * (res.length + 1)) - 1);
+  const idx = Math.min(res.length - 1, Math.ceil(0.8 * res.length) - 1);
   return clamp(res[idx], 1, 10);
 }
 
@@ -263,12 +271,13 @@ export function predict(periods, today, settings = {}, days = []) {
   const lutealSd = learned && luteals.length >= 3 ? Math.max(1, stdev(luteals)) : cfg.lutealSd;
   const lcfg = { ...cfg, lutealLength: luteal, lutealSd };
 
-  const usedLengths = cycles.filter((c) => c.used).map((c) => c.length).slice(-cfg.maxCycles);
+  const allUsed = cycles.filter((c) => c.used).map((c) => c.length);
+  const usedLengths = allUsed.slice(-cfg.maxCycles);
   const n = usedLengths.length;
   const sd = stdev(usedLengths);
   // Kullanıcının kendi söylediği tipik döngü (varsa) başlangıç noktasıdır. Yoksa nüfus ortalaması.
   const priorMean = Number(settings.cyclePrior || settings.cycleLength) > 0 ? Number(settings.cyclePrior || settings.cycleLength) : null;
-  const lm = lengthModel(usedLengths, priorMean);
+  const lm = lengthModel(usedLengths, priorMean, allUsed.slice(-SPREAD_CYCLES));
   const length = Math.round(lm.mean);
 
   // Aralığın yarı genişliği: önce modelden, yeterli geçmiş tahmin varsa gerçek hatalardan.
@@ -279,7 +288,7 @@ export function predict(periods, today, settings = {}, days = []) {
     bt = backtest(periods, settings, days);
     // Aralık sadece en az 3 döngülük veriyle yapılmış tahminlerin hatalarından kurulur.
     // İlk tahminler az veriyle yapıldığı için daha kötüdür, bugünkü durumu temsil etmez.
-    const mature = bt.filter((b) => b.cyclesBefore >= 3).slice(-8);
+    const mature = bt.filter((b) => b.cyclesBefore >= 3).slice(-CONFORMAL_WINDOW);
     if (mature.length >= CONFORMAL_MIN) { half = conformalHalf(mature.map((b) => b.error)); rangeSource = 'gecmis'; }
   }
   const recentBt = bt.slice(-8);
