@@ -2,9 +2,19 @@
 // Yeni sürüm: VERSION'ı artır, listenin başına bir kayıt ekle.
 // notify: true olan sürümler bildirimi açık telefonlara bir kez "Evre güncellendi" bildirimi olarak gider.
 
-export const VERSION = '0.10.1';
+export const VERSION = '0.11.0';
 
 export const CHANGES = [
+  {
+    v: '0.11.0',
+    notify: true,
+    title: 'Gecikince güncellenen tahmin',
+    items: [
+      'Regl en olası günde başlamazsa tahmin her gün yeniden hesaplanıyor: “Bugün başlama ihtimali %40, 3 gün içinde %85” gibi.',
+      'Regller hep tahminden geç ya da hep erken geliyorsa bu fark ediliyor ve tahmin o yöne kaydırılıyor.',
+      'Ayarlar > Tahmin aralığı: Standart (%80) ya da Dar (%60).',
+    ],
+  },
   {
     v: '0.10.1',
     notify: true,

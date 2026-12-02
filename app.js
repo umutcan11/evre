@@ -61,10 +61,11 @@ function withOwnerData(fn) {
   try { return fn(); } finally { Object.assign(state, saved); }
 }
 
-const coreSettings = () => (state.readOnly ? { cyclePrior: Number(state.ownerCfg.cyclePrior) || null, lutealLength: Number(state.ownerCfg.lutealLength) || DEFAULTS.lutealLength } : {
+const coreSettings = () => (state.readOnly ? { cyclePrior: Number(state.ownerCfg.cyclePrior) || null, lutealLength: Number(state.ownerCfg.lutealLength) || DEFAULTS.lutealLength, rangeLevel: state.ownerCfg.rangeLevel || 'standart' } : {
   // Kullanıcının kendi söylediği tipik döngü. Söylemediyse nüfus ortalaması kullanılır.
   cyclePrior: Number(state.settings.cycleLength) || null,
   lutealLength: Number(state.settings.lutealLength) || DEFAULTS.lutealLength,
+  rangeLevel: state.settings.rangeLevel || 'standart',
 });
 const notifyCfg = () => ({ ...DEFAULT_NOTIFY, ...(state.settings.notify || {}) });
 
@@ -344,6 +345,14 @@ function renderNav(route) {
 
 const topBar = (today) => `<header class="top"><a class="brand" href="#/" aria-label="Evre, ana sayfa">${ICON.logo(30)}<span>evre</span></a><span class="date">${F.wd.format(d2(today))}</span></header>`;
 
+// En olası gün geçti, regl başlamadı: koşullu olasılıkla güncellenmiş tahmin
+const pct = (x) => `%${Math.round(100 * x)}`;
+function lateLines(late, head, today) {
+  return `<span class="hero-next">${head}</span>
+    <span class="hero-next" style="font-size:15px">Güncel tahmin <b>${late.from === late.to ? dm(late.from) : range(late.from, late.to)}</b></span>
+    <span class="xs" style="color:#BDB5E8">Bugün başlama ihtimali ${pct(late.pToday)}, 3 gün içinde ${pct(late.p3)}</span>`;
+}
+
 function heroHtml(r, today) {
   if (r.state !== 'tamam') {
     return `<section class="hero">${starsSvg()}
@@ -355,8 +364,10 @@ function heroHtml(r, today) {
   const lastP = state.periods.slice().sort((a, b) => (a.start < b.start ? 1 : -1))[0];
   const canEnd = r.phase === 'regl' && lastP && !lastP.end;
   let next;
-  if (r.phase === 'gecikmis') {
-    next = `<span class="hero-next">${r.lateDays === 0 ? 'Regl bugün bekleniyordu' : `Regl <b>${r.lateDays} gün</b> gecikti`}</span>`;
+  if (r.late) {
+    next = lateLines(r.late, r.withinRange ? 'Henüz başlamadı' : `Regl <b>${r.lateDays} gün</b> gecikti`, today);
+  } else if (r.phase === 'gecikmis') {
+    next = `<span class="hero-next">Regl bugün bekleniyordu</span>`;
   } else {
     next = `<span class="hero-next">Sonraki regl <b>${range(c.nextFrom, c.nextTo)}</b></span>
       <span class="xs" style="color:#BDB5E8">En olası ${dm(c.next)}, ${rel(c.next, today)}</span>`;
@@ -483,6 +494,11 @@ function insightsHtml(r, today) {
   }
   if (r.luteal.learned) {
     cards.push(['t-lavanta', `Luteal süren ${r.luteal.days} gün`, `${r.luteal.samples} döngüdeki doruk günlerinden ölçüldü. Tahminler artık bu kişisel değeri kullanıyor.`]);
+  }
+  const b = r.stats.bias;
+  if (b) {
+    cards.push(['t-lavanta', b.shift > 0 ? 'Regllerin tahminden geç geliyor' : 'Regllerin tahminden erken geliyor',
+      `Son ${b.cycles} tahminin ${b.same}’${suffix(b.same)} regl tahminden ${b.shift > 0 ? 'sonra' : 'önce'} başladı. Bu kadar tek yönlü bir sapmanın tesadüf olma ihtimali %5’ten az. Tahmin ${Math.abs(b.shift)} gün ${b.shift > 0 ? 'ileri' : 'geri'} alındı. Döngülerin zamanla ${b.shift > 0 ? 'uzuyor' : 'kısalıyor'} olabilir.`]);
   }
   const pats = symptomPatterns(state.periods, state.days);
   if (pats.length) {
@@ -822,6 +838,8 @@ function viewSettings(r) {
     <section class="section"><h3>Simge rozeti</h3><div class="group"><div class="item"><span class="t"><span>Ana ekran simgesinde</span><span class="xs muted">Bildirim izni verildiğinde görünür.</span></span>
       <div class="seg">${[['gun', 'Döngü günü'], ['kalan', 'Regle kalan'], ['kapali', 'Kapalı']].map(([v, t]) => `<button data-act="badge" data-v="${v}" aria-pressed="${badge === v}">${t}</button>`).join('')}</div></div></div></section>
     <section class="section"><h3>Tahmin</h3><div class="group">
+      <div class="item"><span class="t"><span>Tahmin aralığı</span><span class="xs muted">${(st.rangeLevel || 'standart') === 'dar' ? 'Dar: aralık daha kısa ama her 10 reglden yaklaşık 4’ü dışında başlar.' : 'Standart: her 10 reglden yaklaşık 8’i aralığın içinde başlar.'}</span></span>
+        <div class="seg">${[['standart', 'Standart'], ['dar', 'Dar']].map(([v, t]) => `<button data-act="range-level" data-v="${v}" aria-pressed="${(st.rangeLevel || 'standart') === v}">${t}</button>`).join('')}</div></div>
       <div class="item"><label class="t" for="s-cycle"><span>Tipik döngü</span><span class="xs muted">${st.cycleLength ? 'Senin söylediğin değer. İlk döngülerde başlangıç noktası, döngü kaydı arttıkça etkisi azalır.' : 'Girmezsen 29 gün kullanılır (612 bin döngülük çalışmanın ortalaması). Döngü kaydı arttıkça etkisi azalır.'}</span></label><input type="number" id="s-cycle" inputmode="numeric" min="20" max="45" data-setting="cycleLength" value="${st.cycleLength || DEFAULTS.cycleLength}"></div>
       <div class="item"><label class="t" for="s-lut"><span>Luteal süre</span><span class="xs muted">${lut && lut.learned ? `Şu an ölçülen kişisel değer kullanılıyor: ${lut.days} gün.` : 'Varsayılan 13 gün. Akıntıyla iki döngü doğrulanınca kişisel değer otomatik kullanılır.'}</span></label><input type="number" id="s-lut" inputmode="numeric" min="9" max="17" data-setting="lutealLength" value="${st.lutealLength || DEFAULTS.lutealLength}"></div>
     </div></section>
@@ -833,7 +851,7 @@ function viewSettings(r) {
         <div class="row"><button class="btn" data-act="export">İndir</button><label class="btn" style="cursor:pointer">Yükle<input type="file" accept="application/json,.json" data-act="import" class="visually-hidden"></label></div></div>
       <div class="item"><span class="t"><span>Tüm verileri sil</span></span><button class="btn danger" data-act="ask-wipe">Sil</button></div>
     </div></section>
-    <section class="section"><h3>Tahmin nasıl yapılıyor?</h3><div class="group" style="padding:16px 18px"><p class="small muted">Sonraki regl, son 6 döngünün ortanca uzunluğundan hesaplanır. Az döngü varken bu değer 29 güne (ya da senin söylediğin tipik döngüye) doğru çekilir, çünkü bir iki döngü tek başına yanıltıcı olabilir. Döngü sayısı arttıkça kendi verin ağır basar. Tarih aralığı %80 olasılıkla tutacak şekilde kurulur. En az 3 döngülük veriyle yapılmış 6 geçmiş tahmin olunca aralık, son 24 tahminin gerçek hatalarından %80'ini kapsayacak genişliğe ayarlanır. Kayıt arttıkça aralık onun gerçek düzenine göre daralır. Normalden çok sapan bir döngü, sen onaylayana kadar hesaba katılmaz. Akıntıda doruk gün doğrulanınca, yani en kaygan günden sonra 3 gün daha kuru ya da yapışkan geçince, yumurtlama o gün kabul edilir ve sonraki regl “doruk gün + luteal süre” olarak yeniden hesaplanır. Doğurgan pencere yumurtlamadan 5 gün önce başlar, 1 gün sonra biter.</p></div></section>
+    <section class="section"><h3>Tahmin nasıl yapılıyor?</h3><div class="group" style="padding:16px 18px"><p class="small muted">Sonraki regl, son 6 döngünün ortanca uzunluğundan hesaplanır. Az döngü varken bu değer 29 güne (ya da senin söylediğin tipik döngüye) doğru çekilir, çünkü bir iki döngü tek başına yanıltıcı olabilir. Döngü sayısı arttıkça kendi verin ağır basar. Tarih aralığı standart ayarda %80, dar ayarda %60 olasılıkla tutacak şekilde kurulur. En az 3 döngülük veriyle yapılmış 6 geçmiş tahmin olunca aralık, son 24 tahminin gerçek hatalarından %80'ini kapsayacak genişliğe ayarlanır. Kayıt arttıkça aralık onun gerçek düzenine göre daralır. Geçmiş tahminler çoğunlukla aynı yönde şaştıysa (işaret testi, p < 0,05) tahmin o yöne kaydırılır. En olası gün geçip regl başlamadıysa tahmin her gün yeniden hesaplanır: bugünden önceki ihtimaller atılır, kalanlar yeniden ölçeklenir. Bu hesapta geçmiş tahmin hataları da kullanılır, böylece arada bir uzun döngü oluyorsa bu da hesaba girer. Normalden çok sapan bir döngü, sen onaylayana kadar hesaba katılmaz. Akıntıda doruk gün doğrulanınca, yani en kaygan günden sonra 3 gün daha kuru ya da yapışkan geçince, yumurtlama o gün kabul edilir ve sonraki regl “doruk gün + luteal süre” olarak yeniden hesaplanır. Doğurgan pencere yumurtlamadan 5 gün önce başlar, 1 gün sonra biter.</p></div></section>
     <div class="row" style="justify-content:center"><span class="note" style="padding:0">Evre ${VERSION}</span><button class="btn link" data-act="whatsnew">Neler yeni?</button></div>`;
 }
 
@@ -1433,7 +1451,11 @@ function viewPartnerHome() {
   else lines.push(`<span class="hero-day" style="font-size:28px">${name}</span>`);
   const inFertile = s.fertileFrom && today >= toDayNum(s.fertileFrom) && today <= toDayNum(s.fertileTo);
   if (inFertile) lines.push('<div class="row" style="justify-content:center;margin-top:4px"><span class="pill fertile">Doğurgan pencere</span></div>');
-  if (s.nextFrom) {
+  // Geçmiş paylaşılıyorsa gecikme hesabı bugünün tarihiyle burada yapılır (özet eski kalmış olabilir)
+  const rp = s.hist ? withOwnerData(() => runPrediction()) : null;
+  if (rp && rp.state === 'tamam' && rp.late) {
+    lines.push(lateLines(rp.late, rp.withinRange ? 'Regl henüz başlamadı' : `Regl <b>${rp.lateDays} gün</b> gecikti`, today));
+  } else if (s.nextFrom) {
     const nf = toDayNum(s.nextFrom), nt = toDayNum(s.nextTo), nx = toDayNum(s.next);
     lines.push(today > nt ? `<span class="hero-next">Regl beklenen aralığı geçti</span>` : `<span class="hero-next">Sonraki regl <b>${range(nf, nt)}</b></span><span class="xs" style="color:#BDB5E8">En olası ${dm(nx)}, ${rel(nx, today)}</span>`);
   }
@@ -1745,6 +1767,7 @@ async function onAct(el, ev) {
     case 'notify-test': testPush(notifyCfg()).then(() => toast('Gönderildi.')).catch(() => toast('Sunucuya ulaşılamadı.')); break;
     case 'badge': await saveSettings({ badge: el.dataset.v }); render(); break;
     case 'theme': await saveSettings({ theme: el.dataset.v }); render(); break;
+    case 'range-level': await saveSettings({ rangeLevel: el.dataset.v }); render(); break;
     case 'widget-copy': {
       // Kopyalama dokunuşun hemen ardından başlamalı (iOS). Betik hazırlanırken pano isteği bekler.
       const p = widgetScript();

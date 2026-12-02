@@ -296,3 +296,46 @@ test('aralık uzun vadede daralıyor: tek kötü döngü aralığı aylarca şi�
   assert.equal(r.stats.rangeSource, 'gecmis');
   assert.equal(r.current.nextTo - r.current.nextFrom, 2); // ±1
 });
+
+// ---------- hep geç / hep erken, gecikme güncellemesi, aralık seviyesi ----------
+import { biasOf, lateUpdate } from '../core.js';
+
+test('sistematik sapma: işaret testiyle, rastlantıda tetiklenmiyor', () => {
+  assert.equal(biasOf([2, 1, 3, 2, 2, 1]).shift, 2); // 6/6 geç, p = 0,03
+  assert.equal(biasOf([-1, -2, -1, -2, -1, -1]).shift, -1); // 6/6 erken
+  assert.equal(biasOf([-1, -2, -1, -2, -1]), null); // 5/5: çift yönlü p = 0,06, yetmez
+  assert.equal(biasOf([2, -1, 3, 2, -2, 1, 0, 1]), null); // 5/7, tesadüf olabilir
+  assert.equal(biasOf([1, 1, 1, 1]), null); // 4 hata yetmez
+});
+
+test('döngüler düzenli uzuyorsa tahmin ileri kayıyor', () => {
+  const starts = [D('2025-01-01')];
+  for (let k = 0; k < 20; k++) starts.push(starts[starts.length - 1] + 24 + Math.floor(k / 2));
+  const r = predict(starts.map((n) => ({ start: iso(n) })), starts[starts.length - 1] + 3);
+  assert.ok(r.stats.bias && r.stats.bias.shift > 0, 'kayma bekleniyordu');
+  // Son döngü 33 gün. Son 6'nın ortancası 31,5. Kaymayla tahmin gerçeğe yaklaşmalı.
+  assert.ok(r.cycleLength >= 33, `tahmin ${r.cycleLength}`);
+});
+
+test('gecikme güncellemesi: bugünden önce kesiliyor, ihtimaller toplanıyor, kendi uzun döngüleri aralığı genişletiyor', () => {
+  const lv = { q: 0.8 };
+  const a = lateUpdate(100, 2, 102, lv);
+  assert.equal(a.from, 102);
+  assert.ok(a.pToday > 0.2 && a.pToday < 1);
+  assert.ok(a.p3 > a.pToday && a.p3 <= 1);
+  // Kendi geçmişinde arada bir 6 gün geç gelen regl varsa aralık uzar
+  const skew = [0, 1, -1, 0, 6, 1, 0, -1, 7, 0, 1, 0];
+  const b = lateUpdate(100, 2, 102, lv, skew);
+  assert.ok(b.to > a.to, `${b.to} > ${a.to}`);
+});
+
+test('predict: en olası gün geçince güncel tahmin, dar seviye daha kısa aralık', () => {
+  const periods = P('2026-09-22', '2026-10-20', '2026-11-18');
+  const r = predict(periods, D('2026-12-02'));
+  assert.equal(r.late, null);
+  const late = predict(periods, r.current.next + 2);
+  assert.ok(late.late && late.late.from === r.current.next + 2);
+  const dar = predict(periods, D('2026-12-02'), { rangeLevel: 'dar' });
+  assert.ok(dar.current.nextTo - dar.current.nextFrom < r.current.nextTo - r.current.nextFrom);
+  assert.equal(dar.stats.rangeLevel, 'dar');
+});

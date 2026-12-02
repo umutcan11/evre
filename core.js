@@ -117,7 +117,9 @@ export function analyzeCycles(periods) {
 //   σ: kişinin kendi sapması, 1 sanal gözlemle 3 güne doğru düzeltilir (2 döngüyle sapma güvenilmez).
 // Tahmin aralığı %80 öngörü aralığıdır: ±1,28 × √(σ² + μ'nün belirsizliği).
 export const POP = Object.freeze({ mean: 29.3, tau: 4.5, sigma: 3, userTau: 3, nu0: 1 });
-const Z80 = 1.2816;
+// Aralık seviyesi: standart %80, dar %60. Dar aralıkta her 10 reglden yaklaşık 4'ü aralık dışında başlar.
+export const RANGE_LEVELS = Object.freeze({ standart: { q: 0.8, z: 1.2816 }, dar: { q: 0.6, z: 0.8416 } });
+const levelOf = (settings) => RANGE_LEVELS[settings && settings.rangeLevel] || RANGE_LEVELS.standart;
 
 // spreadXs: sapmayı tahmin etmek için daha uzun geçmiş (son 12 döngü). Merkez son 6 döngüden,
 // çünkü ortalama zamanla kayabilir. Sapma ise 6 döngüyle çok gürültülü ve öncül ona fazla ağır basıyordu.
@@ -134,7 +136,7 @@ export function lengthModel(xs, priorMean, spreadXs = xs) {
 }
 
 // Gün olarak tam sayı aralık: ±h gün, sürekli dağılımda |x| ≤ h + 0,5 demek.
-const halfFor = (sd) => clamp(Math.ceil(Z80 * sd - 0.5), 1, 10);
+const halfFor = (sd, z) => clamp(Math.ceil(z * sd - 0.5), 1, 10);
 
 // Geriye dönük sınama: her geçmiş döngünün başında, o güne kadarki veriyle ne tahmin edilirdi?
 // Sadece güvenilen döngüler (normal ya da onaylanmış) sınanır. Unutulmuş kayıt şüphesi olanlar sınanmaz.
@@ -169,10 +171,79 @@ export function backtest(periods, settings = {}, days = []) {
 const CONFORMAL_MIN = 6;
 const CONFORMAL_WINDOW = 24;
 const SPREAD_CYCLES = 12;
-function conformalHalf(errors) {
+function conformalHalf(errors, q) {
   const res = errors.map(Math.abs).sort((a, b) => a - b);
-  const idx = Math.min(res.length - 1, Math.ceil(0.8 * res.length) - 1);
+  const idx = Math.min(res.length - 1, Math.ceil(q * res.length) - 1);
   return clamp(res[idx], 1, 10);
+}
+
+// ---------- sistematik sapma: hep geç ya da hep erken ----------
+// Geçmiş tahminlerin hataları çoğunlukla aynı yöndeyse (işaret testi, çift yönlü p < 0,05) tahmin
+// o yöne kaydırılır. Kayma, hataların ortancası kadardır (en fazla ±5 gün). Döngüler zamanla uzuyor ya da
+// kısalıyorsa ortanca geride kalır. Bu düzeltme onu yakalar. Rastlantısal dalgalanmada tetiklenmez.
+const BIAS_WINDOW = 12;
+const BIAS_MIN = 5;
+function binomTail(k, m) {
+  // P(X >= k), X ~ Binom(m, 1/2)
+  let c = 1, sum = 0;
+  for (let i = 0; i <= m; i++) {
+    if (i >= k) sum += c;
+    c = (c * (m - i)) / (i + 1);
+  }
+  return sum / 2 ** m;
+}
+export function biasOf(errors) {
+  const e = errors.slice(-BIAS_WINDOW);
+  const pos = e.filter((x) => x > 0).length, neg = e.filter((x) => x < 0).length;
+  const m = pos + neg, k = Math.max(pos, neg);
+  if (m < BIAS_MIN) return null;
+  const p = Math.min(1, 2 * binomTail(k, m));
+  const shift = clamp(Math.round(median(e)), -5, 5);
+  if (p >= 0.05 || shift === 0) return null;
+  return { shift, same: k, cycles: e.length, p };
+}
+
+// ---------- gecikince güncel tahmin ----------
+// "En olası gün" geçtiyse ve regl başlamadıysa, başlangıç günü dağılımı bugünden öncesi kesilerek
+// yeniden normalleştirilir (koşullu olasılık).
+// Dağılım iki parçalı:
+//   1) Model: %90 normal + %10 geniş (en az 7 gün sapma). Döngü uzunlukları sağa çarpıktır, uzun döngüler
+//      normal dağılımın söylediğinden sık görülür.
+//   2) Kişinin kendi geçmiş tahmin hataları (çekirdek yoğunluk kestirimi, Silverman bant genişliği).
+//      Bazı kadınlarda arada bir döngü belirgin uzun olur. Bu kalıp sadece onun verisinden öğrenilebilir.
+//   Ağırlık: kendi verisi m hata varken m/(m+8). 24 hatada %75 onun verisi.
+// Simülasyonda (40 sanal kadın, 18 döngü) sabit bir kuyruk ya normal kadınlarda %95+ kapsıyordu ya da
+// arada uzun döngüsü olanlarda %53'te kalıyordu. Kendi hatalarını katınca ikisi de hedefe yaklaştı.
+const normCdf = (x) => {
+  // Abramowitz-Stegun 7.1.26 ile erf
+  const t = 1 / (1 + 0.3275911 * Math.abs(x) / Math.SQRT2);
+  const y = 1 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-(x * x) / 2);
+  return x >= 0 ? 0.5 * (1 + y) : 0.5 * (1 - y);
+};
+export function lateUpdate(next, sd, today, level, residuals = []) {
+  const wide = Math.max(7, 3 * sd);
+  const bin = (d, mu, s) => normCdf((d + 0.5 - mu) / s) - normCdf((d - 0.5 - mu) / s);
+  const param = (d) => 0.9 * bin(d, next, sd) + 0.1 * bin(d, next, wide);
+  const m = residuals.length;
+  const lam = m >= 6 ? m / (m + 8) : 0;
+  const h = m >= 6 ? Math.max(1, 1.06 * Math.max(stdev(residuals), 0.5) * m ** -0.2) : 1;
+  const kde = (d) => residuals.reduce((a, e) => a + bin(d, next + e, h), 0) / m;
+  const mass = (d) => (1 - lam) * param(d) + (lam ? lam * kde(d) : 0);
+  const ps = [];
+  let total = 0;
+  for (let d = today; d <= today + 90; d++) { const m = mass(d); ps.push(m); total += m; }
+  if (!(total > 0)) return null;
+  let acc = 0, to = today;
+  for (let i = 0; i < ps.length; i++) { acc += ps[i] / total; if (acc >= level.q) { to = today + i; break; } }
+  let mode = today, best = -1;
+  ps.forEach((m, i) => { if (m > best) { best = m; mode = today + i; } });
+  return {
+    from: today,
+    to,
+    mode,
+    pToday: ps[0] / total,
+    p3: (ps[0] + ps[1] + ps[2]) / total,
+  };
 }
 
 // ---------- tahmin ----------
@@ -278,18 +349,31 @@ export function predict(periods, today, settings = {}, days = []) {
   // Kullanıcının kendi söylediği tipik döngü (varsa) başlangıç noktasıdır. Yoksa nüfus ortalaması.
   const priorMean = Number(settings.cyclePrior || settings.cycleLength) > 0 ? Number(settings.cyclePrior || settings.cycleLength) : null;
   const lm = lengthModel(usedLengths, priorMean, allUsed.slice(-SPREAD_CYCLES));
-  const length = Math.round(lm.mean);
+  const level = levelOf(settings);
+  let length = Math.round(lm.mean);
 
   // Aralığın yarı genişliği: önce modelden, yeterli geçmiş tahmin varsa gerçek hatalardan.
-  let half = halfFor(lm.predSd);
+  let half = halfFor(lm.predSd, level.z);
+  let sdEff = lm.predSd;
   let rangeSource = 'model';
+  let bias = null;
+  let residuals = [];
   let bt = [];
   if (settings.calibrate !== false) {
     bt = backtest(periods, settings, days);
     // Aralık sadece en az 3 döngülük veriyle yapılmış tahminlerin hatalarından kurulur.
     // İlk tahminler az veriyle yapıldığı için daha kötüdür, bugünkü durumu temsil etmez.
     const mature = bt.filter((b) => b.cyclesBefore >= 3).slice(-CONFORMAL_WINDOW);
-    if (mature.length >= CONFORMAL_MIN) { half = conformalHalf(mature.map((b) => b.error)); rangeSource = 'gecmis'; }
+    bias = biasOf(mature.map((b) => b.error));
+    const shift = bias ? bias.shift : 0;
+    length += shift;
+    residuals = mature.map((b) => b.error - shift);
+    if (mature.length >= CONFORMAL_MIN) {
+      const errs = residuals;
+      half = conformalHalf(errs, level.q);
+      sdEff = (conformalHalf(errs, 0.8) + 0.5) / 1.2816;
+      rangeSource = 'gecmis';
+    }
   }
   const recentBt = bt.slice(-8);
   const btStats = recentBt.length ? {
@@ -357,8 +441,16 @@ export function predict(periods, today, settings = {}, days = []) {
   // Döngü normalin 1,7 katını geçtiyse büyük ihtimalle bir regl girilmemiştir.
   const missingSuspected = cycleDay > Math.round(1.7 * length);
 
+  // En olası gün geçti ve regl başlamadı: güncel tahmin
+  let late = null;
+  if (today > w.next && !missingSuspected) {
+    const sdNow = peak && peak.confirmed ? (w.nextTo - w.next + 0.5) / 1.2816 : sdEff;
+    // Doruk günle yapılan tahminde kendi takvim hataları geçerli değil, sadece model kullanılır
+    late = lateUpdate(w.next, Math.max(0.8, sdNow), today, level, peak && peak.confirmed ? [] : residuals);
+  }
+
   const upcoming = [];
-  let s = w.next;
+  let s = late ? late.mode : w.next;
   for (let k = 0; k < 3; k++) {
     upcoming.push(cycleWindow(s, length, half + k, lcfg, periodLen));
     s += length;
@@ -377,6 +469,7 @@ export function predict(periods, today, settings = {}, days = []) {
     withinRange: today <= w.nextTo,
     missingSuspected,
     current: w,
+    late,
     upcoming,
     peak: peak ? { date: fromDayNum(peak.day), confirmed: peak.confirmed, probable: peak.probable } : null,
     luteal: { days: luteal, learned, samples: luteals.length },
@@ -385,6 +478,8 @@ export function predict(periods, today, settings = {}, days = []) {
       stdev: sd,
       personalWeight: lm.weight,
       rangeSource,
+      rangeLevel: level === RANGE_LEVELS.dar ? 'dar' : 'standart',
+      bias,
       backtest: btStats,
       confidence,
       ovulationConfidence,

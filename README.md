@@ -109,3 +109,19 @@ Testler: `cd worker && npm install && npm test`
 ## Olası doruk
 
 Döngüde 3 puan (yumurta akı) yoksa, döngünün en erken 9. gününden itibaren 2 puanlı (kremsi) son gün olası doruktur. Aynı "doruk + 3" kuralıyla doğrulanır. Yumurtlama ±2 gün, regl aralığı 1 gün geniş. Kişisel luteal süre hesabına katılmaz.
+
+## Gecikme ve sistematik sapma (0.11.0)
+
+- **Hep geç / hep erken:** Olgun geçmiş tahminlerin (en az 3 döngülük veriyle) son 12 hatasına işaret testi uygulanır. Sıfır olmayan hatalardan en az 5'i varsa ve çift yönlü p < 0,05 ise tahmin hataların ortancası kadar (en fazla ±5 gün) kaydırılır. Aralık, kaydırılmış hatalardan kurulur.
+- **Gecikince:** En olası gün geçtiyse başlangıç günü dağılımı bugünden öncesi atılarak yeniden normalleştirilir. Dağılım: (1 − λ) × [%90 normal + %10 geniş] + λ × kişinin kendi hatalarının çekirdek yoğunluk kestirimi, λ = m/(m+8).
+- **Aralık seviyesi:** standart %80 (z 1,28), dar %60 (z 0,84).
+
+Simülasyon (40 sanal kadın, 12-29. döngüler, `standart`):
+
+| Senaryo | Ort. hata önce | Ort. hata sonra | Kaydırılan tahmin | Gecikmede güncel tahminin tutma oranı |
+|---|---|---|---|---|
+| Durağan, sapma 2 gün | 1,75 | 1,75 | %0 | %93 |
+| Durağan, sapma 3 gün | 2,58 | 2,58 | %0 | %91 |
+| Döngüler +0,5 gün/döngü uzuyor | 1,92 | 1,02 | %94 | %96 |
+| 15. döngüden sonra +5 gün basamak | 2,02 | 2,06 | %8 | %80 |
+| Döngülerin %15'i +6 gün uzun (sağa çarpık) | 2,12 | 2,13 | %1 | %74 |
