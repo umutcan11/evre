@@ -2,7 +2,8 @@
 //   - push aboneliği (Apple'ın verdiği adres ve şifreleme anahtarı)
 //   - saat dilimi ve hatırlatma saatleri
 //   - "bu gün kayıt girildi" (sadece tarih, içerik yok)
-// Döngü tarihleri ve kayıtların içeriği hiçbir zaman gönderilmez.
+//   - şifreli uyarılar: gönderilme anı ve sadece bu telefonun açabileceği kapalı kutu (alerts.js)
+// Döngü tarihleri ve kayıtların içeriği açık hâliyle hiçbir zaman gönderilmez.
 
 import { API_BASE } from './config.js';
 
@@ -85,3 +86,5 @@ export async function markLogged(cfg, date) {
 }
 
 export const testPush = (cfg) => api('/api/test', { id: cfg.id, token: cfg.token });
+
+export const setAlerts = (cfg, alerts) => api('/api/alerts', { id: cfg.id, token: cfg.token, alerts });

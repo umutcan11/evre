@@ -201,3 +201,83 @@ test('Biz: kanal aç, özet koy, iki taraf not yazsın, kapat', async () => {
   assert.equal((await call(env, '/api/share/close', o)).status, 200);
   assert.equal((await call(env, '/api/share/get', p)).status, 404);
 });
+
+// ---------- zamanlanmış şifreli uyarılar ----------
+import { cleanAlerts, splitDue } from '../src/index.js';
+
+test('uyarı listesi doğrulanıyor', () => {
+  const now = 1_800_000_000_000;
+  const box = { n: 'AAAAAAAAAAAAAAAA', ct: 'abc' };
+  assert.deepEqual(cleanAlerts([{ at: now + 5, box }, { at: now + 1, box }], now).map((a) => a.at), [now + 1, now + 5]);
+  assert.equal(cleanAlerts([{ at: now + 200 * 86400000, box }], now), null); // çok ileri
+  assert.equal(cleanAlerts([{ at: now, box: { n: 'x'.repeat(30), ct: 'a' } }], now), null);
+  assert.equal(cleanAlerts(new Array(9).fill({ at: now, box }), now), null);
+  assert.deepEqual(cleanAlerts([{ at: now - 7 * 3600000, box }], now), []); // geçmişte kalmış, atılır
+  const s = splitDue([{ at: now - 8 * 3600000, box }, { at: now - 60000, box }, { at: now + 60000, box }], now);
+  assert.equal(s.due.length, 1);
+  assert.equal(s.rest.length, 1);
+});
+
+function subRec(ua, extra = {}) {
+  return { tokenHash: 'x', subscription: { endpoint: 'https://web.push.apple.com/QAbc', keys: { p256dh: ua.p256dh, auth: ua.auth } }, tz: 'Europe/Istanbul', times: [], ...extra };
+}
+
+test('kendi uyarın vaktinde gidiyor, sonra listeden çıkıyor', async () => {
+  const env = fakeEnv();
+  env.store.set('announced', VERSION);
+  const ua = userAgentKeys();
+  const base = { id: 'abcdefgh12345678', token: 'tok-tok-tok-tok-tok-123' };
+  env.store.set('sub:abcdefgh12345678', JSON.stringify({ ...subRec(ua), tokenHash: crypto.createHash('sha256').update(base.token).digest('hex') }));
+  const box = { n: 'AAAAAAAAAAAAAAAA', ct: 'kutu' };
+  const box2 = { n: 'BBBBBBBBBBBBBBBB', ct: 'kutu2' };
+  // Bu test gerçek saate bağlı olmasın: uyarılar şu andan ileriye konur, cron o ana göre çalıştırılır
+  const nowReal = Date.now();
+  assert.equal((await call(env, '/api/alerts', { ...base, alerts: [{ at: nowReal + 3600000, box }, { at: nowReal + 2 * 86400000, box: box2 }] })).status, 200);
+  assert.equal((await call(env, '/api/alerts', { ...base, token: 'yanlis-yanlis-yanlis', alerts: [] })).status, 403);
+  const calls = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => { calls.push(init); return new Response(null, { status: 201 }); };
+  try {
+    const waits = [];
+    await worker.scheduled({ scheduledTime: nowReal + 3600000 + 60000 }, env, { waitUntil: (p) => waits.push(p) });
+    await Promise.all(waits);
+  } finally { globalThis.fetch = realFetch; }
+  assert.equal(calls.length, 1);
+  const plain = JSON.parse(ece.decrypt(Buffer.from(calls[0].body), { version: 'aes128gcm', privateKey: ua.ecdh, authSecret: ua.authBuf }).toString());
+  assert.deepEqual(plain, { kind: 'alert', c: 'o', box });
+  const left = JSON.parse(env.store.get('sub:abcdefgh12345678')).alerts;
+  assert.equal(left.length, 1);
+  assert.equal(left[0].box.ct, 'kutu2');
+});
+
+test('partner kanalı uyarısı partnerin aboneliğine gidiyor, partner liste yazamıyor', async () => {
+  const env = fakeEnv();
+  env.store.set('announced', VERSION);
+  const ua = userAgentKeys();
+  const id = 'kanal-kimligi-1234';
+  const o = { id, token: 'sahip-jetonu-1234567890' };
+  const p = { id, token: 'partner-jetonu-123456789' };
+  await call(env, '/api/share/open', { id, ownerToken: o.token, partnerToken: p.token });
+  env.store.set('sub:partnerabonelik12', JSON.stringify(subRec(ua)));
+  const sh = JSON.parse(env.store.get(`sh:${id}`));
+  env.store.set(`sh:${id}`, JSON.stringify({ ...sh, subs: { p: 'partnerabonelik12' } }));
+  const box = { n: 'AAAAAAAAAAAAAAAA', ct: 'partner-kutusu' };
+  const nowReal = Date.now();
+  assert.equal((await call(env, '/api/share/alerts', { ...p, alerts: [{ at: nowReal, box }] })).status, 403);
+  assert.equal((await call(env, '/api/share/alerts', { ...o, alerts: [{ at: nowReal + 120000, box }] })).status, 200);
+  const calls = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => { calls.push(init); return new Response(null, { status: 201 }); };
+  try {
+    const waits = [];
+    await worker.scheduled({ scheduledTime: nowReal + 60000 }, env, { waitUntil: (x) => waits.push(x) });
+    await Promise.all(waits);
+    assert.equal(calls.length, 0); // henüz vakti gelmedi
+    await worker.scheduled({ scheduledTime: nowReal + 5 * 60000 }, env, { waitUntil: (x) => waits.push(x) });
+    await Promise.all(waits);
+  } finally { globalThis.fetch = realFetch; }
+  assert.equal(calls.length, 1);
+  const plain = JSON.parse(ece.decrypt(Buffer.from(calls[0].body), { version: 'aes128gcm', privateKey: ua.ecdh, authSecret: ua.authBuf }).toString());
+  assert.deepEqual(plain, { kind: 'alert', c: 'p', box });
+  assert.deepEqual(JSON.parse(env.store.get(`sh:${id}`)).alerts, []);
+});

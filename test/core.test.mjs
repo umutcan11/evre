@@ -154,3 +154,63 @@ test('doğrulanmamış ıslak akıntı doğurgan sinyal veriyor', () => {
   assert.equal(r.inFertile, true);
   assert.equal(r.stats.ovulationSource, 'takvim');
 });
+
+// ---------- belirtiler ----------
+import { symptomPatterns, symptomMap } from '../core.js';
+
+// Üç döngü, her gün kayıt. Baş ağrısı reglden önceki 3 günde, kramp reglin ilk 2 gününde.
+function symData({ headache = true, cramps = true, skipDays = [] } = {}) {
+  const starts = ['2026-08-25', '2026-09-22', '2026-10-20', '2026-11-18'];
+  const days = [];
+  for (let n = D(starts[0]); n < D(starts[3]); n++) {
+    if (skipDays.includes(n)) continue;
+    const next = starts.map(D).find((s) => s > n);
+    const start = starts.map(D).filter((s) => s <= n).pop();
+    const sym = {};
+    if (headache && next - n <= 3) sym.bas = 2;
+    if (cramps && n - start <= 1) sym.kramp = 3;
+    days.push({ date: iso(n), sym });
+  }
+  return { periods: P(...starts), days };
+}
+
+test('belirti: reglden önceki baş ağrısı ve regl krampı örüntü olarak bulunuyor', () => {
+  const { periods, days } = symData();
+  const r = symptomPatterns(periods, days);
+  const once = r.find((x) => x.key === 'bas' && x.when === 'once');
+  assert.ok(once, 'baş ağrısı örüntüsü bulunmalı');
+  assert.equal(once.cycles, 3);
+  assert.equal(once.hits, 3);
+  assert.equal(once.onset, 3);
+  assert.ok(r.find((x) => x.key === 'kramp' && x.when === 'regl'));
+  // Kramp reglden önce değil
+  assert.equal(r.find((x) => x.key === 'kramp' && x.when === 'once'), undefined);
+});
+
+test('belirti: her gün aynı olan belirti örüntü sayılmıyor, gözlemsiz günler 0 sayılmıyor', () => {
+  const { periods } = symData();
+  const flat = [];
+  for (let n = D('2026-08-25'); n < D('2026-11-18'); n++) flat.push({ date: iso(n), sym: { yorgunluk: 2 } });
+  assert.deepEqual(symptomPatterns(periods, flat), []);
+  // Sadece reglden önceki günler kayıtlı: karşılaştıracak folikül günü yok, örüntü yok
+  const onlyPre = symData().days.filter((d) => Object.keys(d.sym).length);
+  assert.deepEqual(symptomPatterns(periods, onlyPre).filter((x) => x.when === 'once'), []);
+});
+
+test('belirti: tek döngü yetmiyor', () => {
+  const { days } = symData();
+  assert.deepEqual(symptomPatterns(P('2026-08-25', '2026-09-22'), days).filter((x) => x.key === 'bas'), []);
+});
+
+test('belirti haritası: reglden önceki günler ve ilk günler hizalanıyor', () => {
+  const { periods, days } = symData();
+  const m = symptomMap(periods, days);
+  const bas = m.rows.find((x) => x.key === 'bas');
+  const kramp = m.rows.find((x) => x.key === 'kramp');
+  const col = (c) => m.cols.indexOf(c);
+  assert.equal(bas.cells[col(-1)], 2);
+  assert.equal(bas.cells[col(-4)], 0);
+  assert.equal(kramp.cells[col(1)], 3);
+  assert.equal(kramp.cells[col(3)], 0);
+  assert.equal(m.rows.find((x) => x.key === 'sivilce'), undefined);
+});

@@ -1,6 +1,6 @@
-# Evre 0.2
+# Evre
 
-Döngü takibi. Veriler sadece telefonda (IndexedDB) durur, hiçbir sunucuya gitmez.
+Döngü takibi. Veriler telefonda (IndexedDB) durur. Sunucuya giden her şey (yedek, partner paylaşımı, uyarılar) önce telefonda şifrelenir, sunucu içeriği açamaz.
 
 ## Dosyalar
 
@@ -17,8 +17,9 @@ Döngü takibi. Veriler sadece telefonda (IndexedDB) durur, hiçbir sunucuya git
 | `seal.js` | ChaCha20-Poly1305, saf JS (uygulama ve widget ortak) |
 | `biz.js` | Partner paylaşımı ve notlar |
 | `widget-template.js` | Scriptable widget betiği şablonu |
+| `alerts.js` | Zamanlanmış şifreli uyarılar (regl yaklaşıyor, başladı, gecikti) |
 | `worker/` | Bildirim sunucusu (Cloudflare Worker, cron, Web Push) |
-| `test/core.test.mjs` | Tahmin motoru testleri |
+| `test/` | Tahmin motoru, belirti örüntüsü, şifreleme ve uyarı testleri |
 
 ## Bilgisayarda çalıştırma
 
@@ -75,3 +76,15 @@ Testler: `cd worker && npm install && npm test`
 ## Sonraki adımlar
 
 1. Partner paylaşımı (uçtan uca şifreli, kapalı başlar)
+
+## Belirtiler
+
+- 10 belirti, şiddet 1 hafif, 2 orta, 3 şiddetli. "Belirti yok" boş kayıt olarak saklanır ve gözlem sayılır. Hiç işaretlenmemiş gün gözlem sayılmaz.
+- Örüntü kuralı DRSP'nin (Endicott ve ark. 2006) mantığına dayanır: reglden önceki 5 günün ortalaması döngünün 6-10. günlerinin ortalamasından ölçek aralığının en az %30'u (0,9 puan) yüksekse o döngüde "arttı" sayılır. Aynı karşılaştırma regl günleri (1-3) için de yapılır.
+- Her pencerede en az 3 gün gözlem gerekir. En az 2 döngü ve değerlendirilen döngülerin yarısından fazlası tutarsa örüntü gösterilir. Teşhis koymaz.
+
+## Uyarı bildirimleri
+
+- Reglden 2 gün önce ve beklenen aralığın bittiği günün ertesi, yerel saatle 10:00.
+- Paylaşım açıksa ve tahmin paylaşılıyorsa aynı uyarılar partnere de gider. Bugün ya da dün için regl başlangıcı girilince partnere 3 dakika sonra "başladı" gider. Bu sürede geri alınırsa gitmez.
+- Metin telefonda AES-GCM ile şifrelenir. Anahtar SHA-256("evre-uyari:" + anahtar) ile türetilir. Kendi uyarıların cihaza özel anahtarla, partner uyarıları kanal anahtarıyla. Sunucu sadece gönderme anını görür.

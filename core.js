@@ -290,3 +290,109 @@ export function predict(periods, today, settings = {}, days = []) {
     cycles,
   };
 }
+
+// ---------- belirtiler ----------
+
+// Günlük kayıtta sym: { anahtar: 1..3 }. Boş nesne {} "o gün belirti yok" demektir ve gözlem sayılır.
+// sym alanı hiç yoksa o gün belirti gözlenmemiş kabul edilir (ne var ne yok bilinmiyor).
+export const SYMPTOMS = [
+  ['kramp', 'Kramp'],
+  ['bas', 'Baş ağrısı'],
+  ['gogus', 'Göğüs hassasiyeti'],
+  ['siskinlik', 'Şişkinlik'],
+  ['sivilce', 'Sivilce'],
+  ['yorgunluk', 'Yorgunluk'],
+  ['gerginlik', 'Gerginlik'],
+  ['keyifsizlik', 'Keyifsizlik'],
+  ['kaygi', 'Kaygı'],
+  ['istah', 'İştah artışı'],
+];
+export const SYMPTOM_KEYS = SYMPTOMS.map(([k]) => k);
+export const SEVERITY_LABELS = ['Yok', 'Hafif', 'Orta', 'Şiddetli'];
+
+// Örüntü kuralı DRSP'nin (Endicott ve ark. 2006) mantığına dayanır, ama teşhis aracı değildir:
+//   reglden önceki 5 günün ortalaması, döngünün 6-10. günlerinin ortalamasından
+//   ölçek aralığının en az %30'u kadar yüksekse o döngüde "reglden önce artıyor" denir.
+//   Aynı karşılaştırma regl günleri (1-3) için de yapılır, kramp gibi regl sırası belirtileri için.
+// Bir pencere ancak en az 3 gün gözlemle değerlendirilir. Örüntü için en az 2 döngü ve
+// değerlendirilen döngülerin çoğunluğu gerekir (klinikte de en az 2 döngü ileriye dönük kayıt istenir).
+const RISE = 0.3 * 3;
+const MIN_OBS = 3;
+
+function windowMean(byDay, from, to, key) {
+  let sum = 0, n = 0;
+  for (let d = from; d <= to; d++) {
+    const rec = byDay.get(d);
+    if (!rec || !rec.sym) continue;
+    sum += rec.sym[key] || 0;
+    n++;
+  }
+  return n >= MIN_OBS ? sum / n : null;
+}
+
+export function symptomPatterns(periods, days) {
+  const ps = normalizePeriods(periods);
+  const byDay = new Map(days.filter((d) => d && d.sym).map((d) => [toDayNum(d.date), d]));
+  const out = [];
+  if (!byDay.size) return out;
+  for (const key of SYMPTOM_KEYS) {
+    const res = { once: { n: 0, hit: 0, onset: [] }, regl: { n: 0, hit: 0 } };
+    for (let i = 0; i < ps.length - 1; i++) {
+      const s = ps[i].s, next = ps[i + 1].s;
+      if (next - s < 15 || next - s > 60) continue;
+      const fol = windowMean(byDay, s + 5, s + 9, key);
+      if (fol === null) continue;
+      const pre = windowMean(byDay, next - 5, next - 1, key);
+      if (pre !== null) {
+        res.once.n++;
+        if (pre - fol >= RISE) {
+          res.once.hit++;
+          // Belirti reglden kaç gün önce başladı: geriye doğru kesintisiz kayıtlı günler
+          let k = 0;
+          while (k < 7) { const r = byDay.get(next - 1 - k); if (!r || !(r.sym[key] > 0)) break; k++; }
+          if (k) res.once.onset.push(k);
+        }
+      }
+      const men = windowMean(byDay, s, s + 2, key);
+      if (men !== null) {
+        res.regl.n++;
+        if (men - fol >= RISE) res.regl.hit++;
+      }
+    }
+    const label = SYMPTOMS.find(([k]) => k === key)[1];
+    const ok = (w) => w.n >= 2 && w.hit >= 2 && w.hit / w.n > 0.5;
+    if (ok(res.once)) out.push({ key, label, when: 'once', cycles: res.once.n, hits: res.once.hit, onset: res.once.onset.length ? Math.round(median(res.once.onset)) : null });
+    if (ok(res.regl)) out.push({ key, label, when: 'regl', cycles: res.regl.n, hits: res.regl.hit });
+  }
+  // Reglden önce artanlar önce gelir (en çok merak edilen), sonra tekrar oranı
+  return out.sort((a, b) => (a.when === b.when ? b.hits / b.cycles - a.hits / a.cycles : a.when === 'once' ? -1 : 1));
+}
+
+// Isı haritası: her belirti için reglden önceki 5 gün (-5..-1) ve döngünün ilk 10 günü (1..10).
+// Bunlar örüntü kuralının karşılaştırdığı pencereler: -5..-1, regl 1-3 ve folikül 6-10.
+// Değer, o güne denk gelen gözlemlerin ortalaması. Gözlem yoksa null.
+export function symptomMap(periods, days) {
+  const ps = normalizePeriods(periods);
+  const byDay = new Map(days.filter((d) => d && d.sym).map((d) => [toDayNum(d.date), d]));
+  const cols = [-5, -4, -3, -2, -1, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+  const rows = [];
+  for (const [key, label] of SYMPTOMS) {
+    const acc = cols.map(() => ({ sum: 0, n: 0 }));
+    let any = false;
+    for (let i = 0; i < ps.length; i++) {
+      const s = ps[i].s;
+      const next = i + 1 < ps.length ? ps[i + 1].s : null;
+      cols.forEach((c, j) => {
+        const d = c > 0 ? s + c - 1 : next !== null ? next + c : null;
+        if (d === null || (c > 0 && next !== null && d >= next)) return;
+        const r = byDay.get(d);
+        if (!r) return;
+        const v = r.sym[key] || 0;
+        acc[j].sum += v; acc[j].n++;
+        if (v > 0) any = true;
+      });
+    }
+    if (any) rows.push({ key, label, cells: acc.map((a) => (a.n ? a.sum / a.n : null)) });
+  }
+  return { cols, rows };
+}

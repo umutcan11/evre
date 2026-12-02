@@ -5,7 +5,10 @@
 //
 // KV anahtarları:
 //   vapid          { publicKey, privateJwk }   ilk istekte üretilir
-//   sub:<id>       { tokenHash, subscription, tz, times, logged, sent: { date, ks } }
+//   sub:<id>       { tokenHash, subscription, tz, times, logged, sent: { date, ks }, alerts: [{ at, box }] }
+//   sh:<id>        partner kanalı: { ..., alerts: [{ at, box }] } partnerin aboneliğine gider
+//
+// alerts: telefonun kendi şifrelediği uyarılar. Sunucu sadece gönderme anını bilir, içeriği açamaz.
 
 import { generateVapid, sendPush } from './webpush.js';
 import { VERSION, CHANGES } from '../../changelog.js';
@@ -22,6 +25,9 @@ const WINDOW = 25;
 const HEX64 = /^[0-9a-f]{64}$/;
 const MAX_BACKUP = 400000; // base64 karakter, yaklaşık 300 KB
 const BACKUP_TTL = 400 * 24 * 3600; // kullanılmayan yedek 400 gün sonra silinir
+const MAX_ALERTS = 8;
+const ALERT_AHEAD = 120 * 24 * 3600 * 1000; // en fazla 120 gün sonrası
+const ALERT_STALE = 6 * 3600 * 1000; // cron 6 saatten fazla geciktiyse eski uyarı gönderilmez
 
 const json = (data, status = 200, origin) => new Response(JSON.stringify(data), {
   status,
@@ -87,6 +93,29 @@ export function dueReminder(rec, now = new Date()) {
   return { date, k: due + 1, n: rec.times.length, ks };
 }
 
+// İstemciden gelen uyarı listesi: sıralı, sınırlı, geçmişte kalmış olanlar atılır
+export function cleanAlerts(list, now = Date.now()) {
+  if (!Array.isArray(list) || list.length > MAX_ALERTS) return null;
+  const out = [];
+  for (const a of list) {
+    if (!a || !Number.isFinite(a.at) || !validBox(a.box, 1500)) return null;
+    if (a.at > now + ALERT_AHEAD) return null;
+    if (a.at < now - ALERT_STALE) continue;
+    out.push({ at: Math.round(a.at), box: { n: a.box.n, ct: a.box.ct } });
+  }
+  return out.sort((x, y) => x.at - y.at);
+}
+
+// Vadesi gelenleri ayır. Çok gecikmiş olanlar gönderilmeden atılır.
+export function splitDue(alerts, now = Date.now()) {
+  const due = [], rest = [];
+  for (const a of alerts || []) {
+    if (a.at > now) rest.push(a);
+    else if (now - a.at <= ALERT_STALE) due.push(a);
+  }
+  return { due, rest };
+}
+
 async function deliver(env, id, rec, payload) {
   const vapid = await getVapid(env);
   const res = await sendPush(rec.subscription, payload, vapid, SUBJECT);
@@ -127,12 +156,45 @@ async function runReminders(env, now = new Date()) {
       const rec = await env.EVRE_KV.get(key.name, 'json');
       if (!rec) continue;
       const due = dueReminder(rec, now);
-      if (!due) continue;
-      await env.EVRE_KV.put(key.name, JSON.stringify({ ...rec, sent: { date: due.date, ks: due.ks } }));
-      try {
-        await deliver(env, key.name.slice(4), rec, { kind: 'reminder', k: due.k, n: due.n });
-      } catch (e) {
-        console.log('push hatası', e && e.message);
+      const al = splitDue(rec.alerts, now.getTime());
+      const alertsChanged = (rec.alerts || []).length !== al.rest.length;
+      if (!due && !alertsChanged) continue;
+      const next = { ...rec };
+      if (due) next.sent = { date: due.date, ks: due.ks };
+      if (alertsChanged) next.alerts = al.rest;
+      await env.EVRE_KV.put(key.name, JSON.stringify(next));
+      const id = key.name.slice(4);
+      for (const a of al.due) {
+        try { await deliver(env, id, rec, { kind: 'alert', c: 'o', box: a.box }); } catch (e) { console.log('uyarı hatası', e && e.message); }
+      }
+      if (due) {
+        try {
+          await deliver(env, id, rec, { kind: 'reminder', k: due.k, n: due.n });
+        } catch (e) {
+          console.log('push hatası', e && e.message);
+        }
+      }
+    }
+    cursor = page.list_complete ? undefined : page.cursor;
+  } while (cursor);
+}
+
+// Partner kanallarındaki vadesi gelen uyarılar partnerin aboneliğine gider
+async function runShareAlerts(env, now = new Date()) {
+  let cursor;
+  do {
+    const page = await env.EVRE_KV.list({ prefix: 'sh:', cursor });
+    for (const key of page.keys) {
+      const rec = await env.EVRE_KV.get(key.name, 'json');
+      if (!rec || !rec.alerts || !rec.alerts.length) continue;
+      const al = splitDue(rec.alerts, now.getTime());
+      if (al.rest.length === rec.alerts.length) continue;
+      await env.EVRE_KV.put(key.name, JSON.stringify({ ...rec, alerts: al.rest }), { expirationTtl: SHARE_TTL });
+      const pid = rec.subs && rec.subs.p;
+      const sub = pid ? await env.EVRE_KV.get(`sub:${pid}`, 'json') : null;
+      if (!sub) continue;
+      for (const a of al.due) {
+        try { await deliver(env, pid, sub, { kind: 'alert', c: 'p', box: a.box }); } catch (e) { console.log('partner uyarısı', e && e.message); }
       }
     }
     cursor = page.list_complete ? undefined : page.cursor;
@@ -182,6 +244,14 @@ async function share(env, action, body, origin) {
       const sub = await env.EVRE_KV.get(`sub:${other}`, 'json');
       if (sub) { try { await deliver(env, other, sub, { kind: 'note' }); } catch (e) { console.log('not bildirimi', e && e.message); } }
     }
+    return json({ ok: true }, 200, origin);
+  }
+  if (action === 'alerts') {
+    if (role !== 'o') return json({ error: 'yetki' }, 403, origin);
+    const alerts = cleanAlerts(body.alerts);
+    if (!alerts) return json({ error: 'geçersiz' }, 400, origin);
+    rec.alerts = alerts;
+    await save(rec);
     return json({ ok: true }, 200, origin);
   }
   if (action === 'link') {
@@ -272,6 +342,12 @@ export default {
       await env.EVRE_KV.put(key, JSON.stringify({ ...rec, logged: body.date }));
       return json({ ok: true }, 200, origin);
     }
+    if (url.pathname === '/api/alerts') {
+      const alerts = cleanAlerts(body.alerts);
+      if (!alerts) return json({ error: 'geçersiz' }, 400, origin);
+      await env.EVRE_KV.put(key, JSON.stringify({ ...rec, alerts }));
+      return json({ ok: true }, 200, origin);
+    }
     if (url.pathname === '/api/unsubscribe') {
       await env.EVRE_KV.delete(key);
       return json({ ok: true }, 200, origin);
@@ -287,6 +363,7 @@ export default {
   },
 
   async scheduled(event, env, ctx) {
-    ctx.waitUntil(Promise.all([runReminders(env, new Date(event.scheduledTime)), announceUpdate(env)]));
+    const now = new Date(event.scheduledTime);
+    ctx.waitUntil(Promise.all([runReminders(env, now), runShareAlerts(env, now), announceUpdate(env)]));
   },
 };

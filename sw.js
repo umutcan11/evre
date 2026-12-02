@@ -4,9 +4,9 @@
 //    Ne yazılacağına burada, telefondaki veriye bakarak karar verilir.
 // Yeni sürüm yayınlarken VERSION'ı artır.
 
-const VERSION = 'evre-v0.6.0';
+const VERSION = 'evre-v0.7.0';
 const APP_FILES = [
-  './', './index.html', './styles.css', './app.js', './core.js', './db.js', './notify.js', './config.js', './changelog.js', './cloud.js', './biz.js', './seal.js', './widget-template.js',
+  './', './index.html', './styles.css', './app.js', './core.js', './db.js', './notify.js', './config.js', './changelog.js', './cloud.js', './biz.js', './seal.js', './alerts.js', './widget-template.js',
   './manifest.webmanifest', './icons/evre-180.png', './icons/evre-192.png', './icons/evre-512.png',
 ];
 const FONT_CACHE = 'evre-fonts';
@@ -81,6 +81,34 @@ function statusLine(s, t) {
   return `${day}. gün.`;
 }
 
+// Şifreli uyarı kutusunu aç (alerts.js'teki sealAlert'in tersi)
+function fromB64u(s) {
+  const p = String(s).replace(/-/g, '+').replace(/_/g, '/');
+  return Uint8Array.from(atob(p + '='.repeat((4 - (p.length % 4)) % 4)), (c) => c.charCodeAt(0));
+}
+async function openAlert(keyB64, box) {
+  const label = new TextEncoder().encode('evre-uyari:');
+  const raw = fromB64u(keyB64);
+  const buf = new Uint8Array(label.length + raw.length);
+  buf.set(label); buf.set(raw, label.length);
+  const k = await crypto.subtle.digest('SHA-256', buf);
+  const key = await crypto.subtle.importKey('raw', k, 'AES-GCM', false, ['decrypt']);
+  const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: fromB64u(box.n) }, key, fromB64u(box.ct));
+  const m = JSON.parse(new TextDecoder().decode(pt));
+  return { title: String(m.title || 'Evre').slice(0, 60), body: String(m.body || '').slice(0, 200), url: typeof m.url === 'string' && m.url.startsWith('./') ? m.url : './' };
+}
+
+async function composeAlert(data) {
+  const st = await idbGet('settings', 'main');
+  const keyB64 = data.c === 'p' ? st && st.partner && st.partner.key : st && st.notify && st.notify.alertKey;
+  try {
+    if (!keyB64 || !data.box) throw new Error('anahtar yok');
+    return { ...(await openAlert(keyB64, data.box)), tag: 'evre-uyari' };
+  } catch {
+    return { title: 'Evre', body: 'Evre’de yeni bir bilgi var.', url: './', tag: 'evre-uyari' };
+  }
+}
+
 const REMINDERS = [
   'Bugünkü kaydını girmeyi unutma.',
   'Bugünkü kayıt hâlâ bekliyor. Bir dokunuş yeter.',
@@ -94,7 +122,8 @@ async function compose(data) {
   const detail = s && s.detail;
   let body;
   if (data.kind === 'update') return { title: 'Evre güncellendi', body: data.text ? String(data.text).slice(0, 120) : 'Yeni sürümde neler değiştiğini görmek için aç.' };
-  if (data.kind === 'note') return { title: 'Evre', body: 'Yeni bir notun var.', url: './#/biz' };
+  if (data.kind === 'note') return { title: 'Evre', body: 'Yeni bir notun var.', url: './#/biz', tag: 'evre-not' };
+  if (data.kind === 'alert') return composeAlert(data);
   if (data.kind === 'test') body = 'Bildirimler çalışıyor.';
   else if (logged) body = 'Bugünkü kaydın tamam.';
   else body = REMINDERS[Math.min(REMINDERS.length - 1, Math.max(0, (data.k || 1) - 1))];
@@ -117,9 +146,9 @@ self.addEventListener('push', (e) => {
   e.waitUntil(
     compose(data)
       .catch(() => ({ title: 'Evre', body: REMINDERS[0] }))
-      .then(({ title, body, url }) => self.registration.showNotification(title, {
+      .then(({ title, body, url, tag }) => self.registration.showNotification(title, {
         body,
-        tag: url ? 'evre-not' : 'evre-gunluk',
+        tag: tag || 'evre-gunluk',
         icon: './icons/evre-192.png',
         badge: './icons/evre-192.png',
         data: { url: url || './' },

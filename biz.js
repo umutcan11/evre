@@ -60,3 +60,4 @@ export function sendNote(id, keyB64, token, text, name) {
 export const linkSub = (id, token, subId, subToken) => post('/api/share/link', { id, token, subId, subToken });
 export const closeChannel = (ch) => post('/api/share/close', { id: ch.id, token: ch.ownerToken });
 export const leaveChannel = (id, token) => post('/api/share/leave', { id, token });
+export const setShareAlerts = (ch, alerts) => post('/api/share/alerts', { id: ch.id, token: ch.ownerToken, alerts });

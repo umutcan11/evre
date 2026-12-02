@@ -2,9 +2,20 @@
 // Yeni sürüm: VERSION'ı artır, listenin başına bir kayıt ekle.
 // notify: true olan sürümler bildirimi açık telefonlara bir kez "Evre güncellendi" bildirimi olarak gider.
 
-export const VERSION = '0.6.0';
+export const VERSION = '0.7.0';
 
 export const CHANGES = [
+  {
+    v: '0.7.0',
+    notify: true,
+    title: 'Belirtiler ve regl yaklaşınca bildirim',
+    items: [
+      'Kramp, baş ağrısı, keyifsizlik gibi 10 belirti hafif, orta ya da şiddetli olarak işaretlenebiliyor.',
+      'İki döngü sonra reglden önce neyin arttığı Takvim’deki belirti haritasında görünüyor.',
+      'Reglden 2 gün önce ve beklenen aralık geçince sabah bildirim geliyor. Paylaşım açıksa partnere de gidiyor.',
+      'Partner paylaşımı tek dokunuşla açılıyor ve açınca her şey paylaşılıyor. İstemediğini tek tek kapatabilirsin.',
+    ],
+  },
   {
     v: '0.6.0',
     notify: true,

@@ -1,11 +1,12 @@
-// Cihaz içi depolama. Hiçbir sağlık verisi ağa gönderilmez.
+// Cihaz içi depolama. Ağa giden her şey (yedek, paylaşım) önce bu telefonda şifrelenir.
 // IndexedDB kullanılıyor çünkü localStorage, iOS'ta kullanılmayan sitelerde silinebiliyor
 // ve büyük veride yavaş. navigator.storage.persist() ile kalıcılık da isteniyor.
 //
 // Mağazalar:
 //   periods  { start, end?, confirmed? }              anahtar: start
-//   days     { date, mucus?: 0-3, bleeding?: 0-4 }     anahtar: date
+//   days     { date, mucus?: 0-3, bleeding?: 0-4, sym?: { belirti: 1-3 } }   anahtar: date
 //   settings 'main' -> ayarlar, 'summary' -> service worker için tahmin özeti
+import { SYMPTOM_KEYS } from './core.js';
 
 const DB_NAME = 'evre';
 const DB_VERSION = 2;
@@ -51,6 +52,13 @@ function tx(stores, mode, fn) {
 
 const wrap = (req) => new Promise((res, rej) => { req.onsuccess = () => res(req.result); req.onerror = () => rej(req.error); });
 const ISO = /^\d{4}-\d{2}-\d{2}$/;
+// Belirti nesnesi: bilinen anahtarlar, 1..3 şiddet. Boş nesne "belirti yok" demek ve saklanır.
+function cleanSym(v) {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return undefined;
+  const out = {};
+  for (const k of SYMPTOM_KEYS) if (Number.isInteger(v[k]) && v[k] >= 1 && v[k] <= 3) out[k] = v[k];
+  return out;
+}
 const int = (v, lo, hi) => (Number.isInteger(v) && v >= lo && v <= hi ? v : undefined);
 
 export const db = {
@@ -65,6 +73,8 @@ export const db = {
     const clean = { date: d.date };
     if (int(d.mucus, 0, 3) !== undefined) clean.mucus = d.mucus;
     if (int(d.bleeding, 0, 4) !== undefined) clean.bleeding = d.bleeding;
+    const sym = cleanSym(d.sym);
+    if (sym) clean.sym = sym;
     return wrap(Object.keys(clean).length > 1 ? s.put(clean) : s.delete(d.date));
   }),
 
@@ -96,6 +106,8 @@ export const db = {
         const clean = { date: d.date };
         if (int(d.mucus, 0, 3) !== undefined) clean.mucus = d.mucus;
         if (int(d.bleeding, 0, 4) !== undefined) clean.bleeding = d.bleeding;
+        const sym = cleanSym(d.sym);
+        if (sym) clean.sym = sym;
         return clean;
       })
       .filter((d) => Object.keys(d).length > 1);
