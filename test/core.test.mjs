@@ -249,3 +249,39 @@ test('geriye dönük sınama: düzenli döngüde gerçek hatalar ve aralık', ()
   assert.equal(r.stats.backtest.hits, 8);
   assert.ok(r.stats.backtest.mae < 1.5);
 });
+
+// ---------- olası doruk ----------
+test('olası doruk: hiç yumurta akı yoksa son kremsi gün, sonra 3 kuru gün', () => {
+  const periods = P('2026-09-01', '2026-09-29', '2026-10-27', '2026-11-24');
+  // 24 Kasım başlangıç. 6-9 Aralık kremsi (13-16. gün), sonra kuru.
+  const days = logs('2026-12-04', [1, 1, 2, 2, 2, 2, 0, 0, 0]);
+  const r = predict(periods, D('2026-12-13'), {}, days);
+  assert.equal(r.peak.probable, true);
+  assert.equal(r.peak.confirmed, true);
+  assert.equal(r.stats.ovulationSource, 'akinti-olasi');
+  assert.equal(iso(r.current.ovulation), '2026-12-09');
+  assert.equal(r.current.ovulationHalf, 2);
+  assert.equal(iso(r.current.next), '2026-12-22'); // 9 Ara + 13
+  // Varsayılan luteal sapma 2,5 gün: kesin dorukta ±3, olası dorukta 1 gün daha geniş, ±4
+  assert.equal(r.current.nextTo - r.current.nextFrom, 8);
+});
+
+test('olası doruk: regl sonrası erken kremsi günler sayılmıyor, yumurta akı her zaman önce', () => {
+  const m = dayMap(logs('2026-11-01', [0, 0, 0, 0, 0, 2, 0, 0, 0, 0]));
+  assert.equal(findPeak(m, D('2026-11-01'), D('2026-11-10')), null); // 6. gün kremsi, 9. günden önce
+  const m2 = dayMap(logs('2026-11-01', [0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 3, 2, 0, 0, 0]));
+  const p = findPeak(m2, D('2026-11-01'), D('2026-11-15'));
+  assert.equal(iso(p.day), '2026-11-11');
+  assert.equal(p.probable, false);
+});
+
+test('olası doruklar kişisel luteal süreye katılmıyor', () => {
+  const periods = P('2026-08-01', '2026-08-30', '2026-09-28', '2026-10-27');
+  const days = [
+    ...logs('2026-08-17', [2, 2, 2, 0, 0, 0]),
+    ...logs('2026-09-15', [2, 2, 2, 0, 0, 0]),
+  ];
+  const r = predict(periods, D('2026-10-28'), {}, days);
+  assert.equal(r.luteal.learned, false);
+  assert.ok(r.cycles.filter((c) => c.peakProbable).length === 2);
+});

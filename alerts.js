@@ -44,7 +44,8 @@ export function localAt(n, hh, mm = 0) {
 const dm = (n) => new Intl.DateTimeFormat('tr-TR', { timeZone: 'UTC', day: 'numeric', month: 'long' }).format(new Date(n * DAY_MS));
 
 // Hangi uyarılar hangi anda gitsin. Saf fonksiyon: test edilebilir.
-// opts: { own, partner, picks, name, now }
+// opts: { own, partner, picks, name, now, extras }
+//   extras: doğurgan pencere başlangıcı da partnere bildirilsin (0.10.0 ile eklendi, sahibi onayladıysa)
 export function planAlerts(r, opts) {
   const out = { own: [], partner: [] };
   if (!r || r.state !== 'tamam') return out;
@@ -62,7 +63,21 @@ export function planAlerts(r, opts) {
     if (future(soonAt)) out.partner.push({ at: soonAt, msg: { title: 'Evre', body: `${who} 2 gün içinde bekleniyor. En olası gün ${dm(c.next)}.`, url: './' } });
     if (future(lateAt)) out.partner.push({ at: lateAt, msg: { title: 'Evre', body: `${who} beklenen aralığı geçti.`, url: './' } });
   }
+  if (opts.partner && opts.extras && opts.picks && opts.picks.dogurgan && c.fertileFrom > (r.today ?? -Infinity)) {
+    const at = localAt(c.fertileFrom, ALERT_HOUR);
+    const body = opts.name ? `${opts.name} için doğurgan pencere bugün başlıyor.` : 'Partnerinin doğurgan penceresi bugün başlıyor.';
+    if (future(at)) out.partner.push({ at, msg: { title: 'Evre', body, url: './' } });
+  }
   return out;
+}
+
+export function peakMsg(name, n, probable) {
+  const how = probable ? 'kremsi akıntıya göre, ±2 gün' : 'akıntıyla doğrulandı';
+  return { title: 'Evre', body: `${name ? `${name} için yumurtlama` : 'Partnerinin yumurtlaması'} büyük ihtimalle ${dm(n)} günü oldu (${how}).`, url: './' };
+}
+
+export function symMsg(name, label) {
+  return { title: 'Evre', body: name ? `${name}: bugün şiddetli ${label.toLocaleLowerCase('tr-TR')}.` : `Partnerin bugün şiddetli ${label.toLocaleLowerCase('tr-TR')} işaretledi.`, url: './' };
 }
 
 export function startedMsg(name) {

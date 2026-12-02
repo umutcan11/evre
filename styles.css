@@ -17,6 +17,8 @@
   --lavanta: #9A8CE6;
   --lavanta-acik: #E6E2FA;
   --mor: #5646B0;
+  --chart-ok: #9A8CE6;
+  --chart-out: #9A5B12;
   --amber: #9A5B12;
   --amber-acik: #FBEBD3;
   --display: 'Bricolage Grotesque', 'Figtree', system-ui, sans-serif;
@@ -39,6 +41,7 @@
     --amber: #F0BE7A;
     --amber-acik: #3D2C12;
     --mor: #C9BFFF;
+    --chart-out: #C98A3C;
     color-scheme: dark;
   }
 }
@@ -56,6 +59,7 @@
     --amber: #F0BE7A;
     --amber-acik: #3D2C12;
     --mor: #C9BFFF;
+    --chart-out: #C98A3C;
     color-scheme: dark;
 }
 :root[data-theme="acik"] { color-scheme: light; }
@@ -305,3 +309,12 @@ button.hist-row:focus-visible, .log-row:focus-visible { outline: 3px solid var(-
 .pattern b { color: var(--mor); }
 .hist-row { flex-wrap: wrap; }
 .hist-row .sub { flex-basis: 100%; padding-left: 76px; margin-top: -4px; }
+
+/* döngü grafiği */
+.cyc-chart { border-radius: 26px; background: var(--yuzey); padding: 14px 12px 10px; }
+.cyc-chart svg { display: block; width: 100%; height: auto; overflow: visible; }
+.cyc-chart .hit { fill: transparent; cursor: pointer; }
+.cyc-chart .hit:focus-visible { outline: none; fill: var(--lavanta-acik); opacity: .5; }
+.cyc-key { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 11.5px; color: var(--ikincil); padding: 8px 4px 0; }
+.cyc-key span { display: inline-flex; align-items: center; gap: 6px; }
+.cyc-key i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; }

@@ -97,3 +97,14 @@ Testler: `cd worker && npm install && npm test`
 - Daha eski service worker'lar eski biçimi alır (metni service worker yazar).
 - Her gönderim `dl:<id>` anahtarına zamanı, türü ve push servisinin yanıtıyla kaydedilir. Uygulamada Ayarlar > Bildirimler > Son bildirimler.
 - Uygulama günde bir ve service worker sürümü değişince aboneliğini yeniden kaydeder.
+
+## Partner görünümü (0.10.0)
+
+- Paylaşım kapsamı 2: şifreli özet son 400 günün regl ve günlük kayıtlarını da taşır (`hist`). Partner Takvim'i aynı görünümleri salt okunur çizer: sahibin verisi çizim sırasında geçici olarak yerine konur (`withOwnerData`).
+- Daha dar kapsamla açılmış paylaşımlar sahibi yeni kapsamı onaylayana kadar eski kapsamda kalır.
+- Partnere ek uyarılar: doğurgan pencere başlangıcı (sabah 10), yumurtlama doğrulandı (1 dakika sonra), bugün şiddetli işaretlenen belirti (2 dakika sonra, bu sürede düşürülürse gitmez). Kapatılınca sunucu partnere içeriksiz bir "kapatıldı" bildirimi gönderir.
+- Hazır durumlar not olarak saklanır. Bildirim metni kanal anahtarından türetilen AES anahtarıyla şifrelenir, sunucu açamaz.
+
+## Olası doruk
+
+Döngüde 3 puan (yumurta akı) yoksa, döngünün en erken 9. gününden itibaren 2 puanlı (kremsi) son gün olası doruktur. Aynı "doruk + 3" kuralıyla doğrulanır. Yumurtlama ±2 gün, regl aralığı 1 gün geniş. Kişisel luteal süre hesabına katılmaz.

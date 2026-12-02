@@ -52,9 +52,10 @@ export async function fetchChannel(id, keyB64, token) {
   return { role: r.role, summary, notes, joinedAt: r.joinedAt };
 }
 
-export function sendNote(id, keyB64, token, text, name) {
+// push: isteğe bağlı, alerts.js sealAlert ile kanal anahtarından şifrelenmiş bildirim metni (hazır durum cümleleri için)
+export function sendNote(id, keyB64, token, text, name, push) {
   const box = sealJson(fromB64u(keyB64), { text, name }, rnd(12));
-  return post('/api/share/note', { id, token, box });
+  return post('/api/share/note', { id, token, box, ...(push ? { push } : {}) });
 }
 
 export const linkSub = (id, token, subId, subToken) => post('/api/share/link', { id, token, subId, subToken });

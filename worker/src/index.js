@@ -33,7 +33,7 @@ const WINDOW = 25;
 const HEX64 = /^[0-9a-f]{64}$/;
 const MAX_BACKUP = 400000; // base64 karakter, yaklaşık 300 KB
 const BACKUP_TTL = 400 * 24 * 3600; // kullanılmayan yedek 400 gün sonra silinir
-const MAX_ALERTS = 8;
+const MAX_ALERTS = 12;
 const ALERT_AHEAD = 120 * 24 * 3600 * 1000; // en fazla 120 gün sonrası
 const ALERT_STALE = 6 * 3600 * 1000; // cron 6 saatten fazla geciktiyse eski uyarı gönderilmez
 
@@ -114,6 +114,7 @@ function fallbackText(p) {
     case 'note': return { title: 'Evre', body: 'Yeni bir notun var.', path: '#/biz' };
     case 'test': return { title: 'Evre', body: 'Bildirimler çalışıyor.', path: '' };
     case 'alert': return { title: 'Evre', body: 'Evre’de yeni bir bilgi var.', path: '' };
+    case 'closed': return { title: 'Evre', body: 'Partnerin paylaşımı kapattı.', path: '' };
     default: return { title: 'Evre', body: REMINDERS[Math.min(REMINDERS.length - 1, Math.max(0, (p.k || 1) - 1))], path: '' };
   }
 }
@@ -312,7 +313,8 @@ async function share(env, action, body, origin) {
     return json({ role, summary: summary || null, notes: notes || [], joinedAt: joinedAt ? Number(joinedAt) : null }, 200, origin);
   }
   if (action === 'put') {
-    if (role !== 'o' || !validBox(body.box, 20000)) return json({ error: 'geçersiz' }, 400, origin);
+    // Özet artık geçmiş kayıtları da taşıyor (yaklaşık 400 gün): sınır buna göre
+    if (role !== 'o' || !validBox(body.box, 400000)) return json({ error: 'geçersiz' }, 400, origin);
     await put('s', { n: body.box.n, ct: body.box.ct, at: Date.now() });
     // Sahibi düzenli yazdıkça kanal ve parçaları canlı kalır (kullanılmayan kanal 120 gün sonra silinir)
     await put('', rec);
@@ -329,7 +331,9 @@ async function share(env, action, body, origin) {
     const other = await kv.get(`${key}:${role === 'o' ? 'p' : 'o'}`);
     if (other) {
       const sub = await kv.get(`sub:${other}`, 'json');
-      if (sub) { try { await deliver(env, other, sub, { kind: 'note' }); } catch (e) { console.log('not bildirimi', e && e.message); } }
+      // Hazır durum cümleleri metniyle bildirilir: metin kanal anahtarıyla telefonda şifrelendi (push), sunucu açamaz
+      const payload = validBox(body.push, 1500) ? { kind: 'note', c: 'ch', box: { n: body.push.n, ct: body.push.ct } } : { kind: 'note' };
+      if (sub) { try { await deliver(env, other, sub, payload); } catch (e) { console.log('not bildirimi', e && e.message); } }
     }
     return json({ ok: true }, 200, origin);
   }
@@ -353,6 +357,10 @@ async function share(env, action, body, origin) {
   }
   if (action === 'close') {
     if (role !== 'o') return json({ error: 'yetki' }, 403, origin);
+    // Partner habersiz kalmasın: kapatıldığını bildir (içerik yok)
+    const pid = await kv.get(`${key}:p`);
+    const psub = pid ? await kv.get(`sub:${pid}`, 'json') : null;
+    if (psub) { try { await deliver(env, pid, psub, { kind: 'closed' }); } catch (e) { console.log('kapatma bildirimi', e && e.message); } }
     await Promise.all([kv.delete(key), ...SHARE_PARTS.map((p) => kv.delete(`${key}:${p}`))]);
     return json({ ok: true }, 200, origin);
   }

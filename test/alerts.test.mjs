@@ -79,3 +79,21 @@ test('eski yol: bildirime dayalı biçim service worker’a veri olarak gelirse 
   await sw.fire({ data: { json: () => { throw new Error('bozuk'); } } });
   assert.equal(sw.shown.length, 2);
 });
+
+test('doğurgan pencere başlangıcı sadece onaylı genişletilmiş paylaşımda ve doğurgan bilgi paylaşılıyorsa', async () => {
+  const { peakMsg, symMsg } = await import('../alerts.js');
+  const periods = ['2026-09-22', '2026-10-20', '2026-11-18'].map((start) => ({ start }));
+  const today = toDayNum('2026-11-20');
+  const r = predict(periods, today);
+  const now = localAt(today, 12);
+  const base = { own: false, partner: true, picks: { tahmin: true, dogurgan: true }, name: 'Ada', now };
+  assert.equal(planAlerts(r, base).partner.length, 2);
+  const ext = planAlerts(r, { ...base, extras: true }).partner;
+  assert.equal(ext.length, 3);
+  const f = ext.find((x) => /doğurgan/.test(x.msg.body));
+  assert.equal(f.at, localAt(r.current.fertileFrom, 10));
+  assert.equal(planAlerts(r, { ...base, extras: true, picks: { tahmin: true, dogurgan: false } }).partner.length, 2);
+  assert.match(peakMsg('Ada', toDayNum('2026-12-04'), false).body, /Ada için yumurtlama büyük ihtimalle 4 Aralık günü oldu \(akıntıyla doğrulandı\)/);
+  assert.equal(symMsg('Ada', 'Kramp').body, 'Ada: bugün şiddetli kramp.');
+  assert.equal(symMsg('', 'İştah artışı').body, 'Partnerin bugün şiddetli iştah artışı işaretledi.');
+});

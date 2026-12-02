@@ -4,7 +4,7 @@
 //    Ne yazılacağına burada, telefondaki veriye bakarak karar verilir.
 // Yeni sürüm yayınlarken VERSION'ı artır.
 
-const VERSION = 'evre-v0.9.0';
+const VERSION = 'evre-v0.10.0';
 const APP_FILES = [
   './', './index.html', './styles.css', './app.js', './core.js', './db.js', './notify.js', './config.js', './changelog.js', './cloud.js', './biz.js', './seal.js', './alerts.js', './widget-template.js',
   './manifest.webmanifest', './icons/evre-180.png', './icons/evre-192.png', './icons/evre-512.png',
@@ -100,7 +100,9 @@ async function openAlert(keyB64, box) {
 
 async function composeAlert(data) {
   const st = await idbGet('settings', 'main');
-  const keyB64 = data.c === 'p' ? st && st.partner && st.partner.key : st && st.notify && st.notify.alertKey;
+  // o: bu telefonun kendi uyarı anahtarı, p: partner olarak bağlandığın kanal, ch: hangi taraftaysan paylaşım kanalı
+  const chKey = st && ((st.share && st.share.on && st.share.key) || (st.partner && st.partner.key));
+  const keyB64 = data.c === 'p' ? st && st.partner && st.partner.key : data.c === 'ch' ? chKey : st && st.notify && st.notify.alertKey;
   try {
     if (!keyB64 || !data.box) throw new Error('anahtar yok');
     return openAlert(keyB64, data.box);
@@ -127,7 +129,12 @@ async function updateBadge(s, t) {
 // Telefondaki veriye bakmadan yazılabilenler önce: hızlı ve veritabanına bağlı değil
 async function compose(data) {
   if (data.kind === 'update') return { title: 'Evre güncellendi', body: data.text ? String(data.text).slice(0, 120) : 'Yeni sürümde neler değiştiğini görmek için aç.' };
-  if (data.kind === 'note') return { title: 'Evre', body: 'Yeni bir notun var.', url: './#/biz' };
+  if (data.kind === 'note') {
+    if (!data.box) return { title: 'Evre', body: 'Yeni bir notun var.', url: './#/biz' };
+    const m = await composeAlert(data);
+    return m.body === 'Evre’de yeni bir bilgi var.' ? { title: 'Evre', body: 'Yeni bir notun var.', url: './#/biz' } : { ...m, url: './#/biz' };
+  }
+  if (data.kind === 'closed') return { title: 'Evre', body: 'Partnerin paylaşımı kapattı.' };
   if (data.kind === 'alert') return composeAlert(data);
   if (data.kind === 'test') return { title: 'Evre', body: 'Bildirimler çalışıyor.' };
   const t = todayNum();
@@ -139,7 +146,7 @@ async function compose(data) {
 }
 
 // Bildirimi zenginleştirmek gerekiyor mu? Sadece telefondaki veriyle değişecek olanlar.
-const ENRICH = new Set(['reminder', 'alert', undefined]);
+const ENRICH = new Set(['reminder', 'alert', 'note', undefined]);
 
 const show = ({ title, body, url }) => self.registration.showNotification(title, {
   body,

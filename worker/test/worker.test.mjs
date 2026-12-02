@@ -213,7 +213,7 @@ test('uyarı listesi doğrulanıyor', () => {
   assert.deepEqual(cleanAlerts([{ at: now + 5, box }, { at: now + 1, box }], now).map((a) => a.at), [now + 1, now + 5]);
   assert.equal(cleanAlerts([{ at: now + 200 * 86400000, box }], now), null); // çok ileri
   assert.equal(cleanAlerts([{ at: now, box: { n: 'x'.repeat(30), ct: 'a' } }], now), null);
-  assert.equal(cleanAlerts(new Array(9).fill({ at: now, box }), now), null);
+  assert.equal(cleanAlerts(new Array(13).fill({ at: now, box }), now), null);
   assert.deepEqual(cleanAlerts([{ at: now - 7 * 3600000, box }], now), []); // geçmişte kalmış, atılır
   const list = [{ at: now - 8 * 3600000, box }, { at: now - 60000, box }, { at: now + 60000, box }];
   assert.equal(dueAlerts(list, 0, now).length, 1); // çok eski olan atlanır, gelecekteki bekler
@@ -372,4 +372,29 @@ test('gönderimler teşhis kaydına düşüyor ve uygulama okuyabiliyor', async 
   assert.equal(log.log.length, 1);
   assert.deepEqual([log.log[0].k, log.log[0].s, log.log[0].d], ['test', 201, 1]);
   assert.equal(log.swv, 900);
+});
+
+test('hazır durum metniyle bildiriliyor, kapatınca partnere haber gidiyor', async () => {
+  const env = fakeEnv();
+  const ua = userAgentKeys();
+  const id = 'kanal-kimligi-durum12';
+  const o = { id, token: 'sahip-jetonu-1234567890' };
+  await call(env, '/api/share/open', { id, ownerToken: o.token, partnerToken: 'partner-jetonu-123456789' });
+  env.store.set('sub:partnerabonelik12', JSON.stringify({ tokenHash: 'x', subscription: { endpoint: 'https://web.push.apple.com/QAbc', keys: { p256dh: ua.p256dh, auth: ua.auth } }, tz: 'Europe/Istanbul', times: [], swv: 1000 }));
+  env.store.set(`sh:${id}:p`, 'partnerabonelik12');
+  const calls = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => { calls.push(init); return new Response(null, { status: 201 }); };
+  try {
+    const box = { n: 'AAAAAAAAAAAAAAAA', ct: 'not' };
+    const push = { n: 'BBBBBBBBBBBBBBBB', ct: 'durum' };
+    assert.equal((await call(env, '/api/share/note', { ...o, box, push })).status, 200);
+    assert.equal((await call(env, '/api/share/close', o)).status, 200);
+  } finally { globalThis.fetch = realFetch; }
+  const dec = (c) => JSON.parse(ece.decrypt(Buffer.from(c.body), { version: 'aes128gcm', privateKey: ua.ecdh, authSecret: ua.authBuf }).toString());
+  const a = dec(calls[0]);
+  assert.deepEqual(a.notification.data, { kind: 'note', c: 'ch', box: { n: 'BBBBBBBBBBBBBBBB', ct: 'durum' } });
+  const b = dec(calls[1]);
+  assert.equal(b.notification.body, 'Partnerin paylaşımı kapattı.');
+  assert.equal(env.store.has(`sh:${id}`), false);
 });

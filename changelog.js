@@ -2,9 +2,21 @@
 // Yeni sürüm: VERSION'ı artır, listenin başına bir kayıt ekle.
 // notify: true olan sürümler bildirimi açık telefonlara bir kez "Evre güncellendi" bildirimi olarak gider.
 
-export const VERSION = '0.9.0';
+export const VERSION = '0.10.0';
 
 export const CHANGES = [
+  {
+    v: '0.10.0',
+    notify: true,
+    title: 'Partnere tam görünüm, hazır durumlar ve döngü grafiği',
+    items: [
+      'Paylaşım açıkken partner tüm takvimi, geçmiş döngüleri, akıntı ve belirti kayıtlarını kendi Takvim sekmesinde görüyor.',
+      'Partnere yeni bildirimler: doğurgan pencere başlayınca, yumurtlama doğrulanınca, şiddetli bir belirti girince. Paylaşım kapatılırsa da haber gidiyor.',
+      'Biz ekranında tek dokunuşla durum: “Bugün halsizim”, “Kramp var, sıcak su torbası iyi gelir” gibi. Metniyle bildirim olarak gidiyor.',
+      'Olası doruk: hiç “Yumurta akı gibi” seçilmeyen döngülerde en kaygan kremsi günden yumurtlama tahmini.',
+      'Takvim’de son 12 döngünün grafiği, normal aralık (24-38 gün) bandıyla.',
+    ],
+  },
   {
     v: '0.9.0',
     notify: true,

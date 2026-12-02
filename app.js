@@ -5,11 +5,11 @@ import * as cloud from './cloud.js';
 import * as biz from './biz.js';
 import { API_BASE } from './config.js';
 import { DEFAULT_NOTIFY, pushSupported, isStandalone, serverReady, enablePush, updatePush, disablePush, markLogged, testPush, setAlerts, swVersion, pushLog } from './notify.js';
-import { planAlerts, sealAlert, newAlertKey, startedMsg } from './alerts.js';
+import { planAlerts, sealAlert, newAlertKey, startedMsg, peakMsg, symMsg } from './alerts.js';
 
 // ---------- durum ----------
 
-const state = { periods: [], days: [], dayIdx: new Map(), settings: {}, calMonth: null, sheet: null, ob: 1, obCycle: null, lastSummary: '', showAllLogs: false, bizData: null, bizFetchedAt: 0, bizBusy: false, bizErr: '', publishBusy: false };
+const state = { periods: [], days: [], dayIdx: new Map(), settings: {}, readOnly: false, ownerCfg: {}, calMonth: null, sheet: null, ob: 1, obCycle: null, lastSummary: '', showAllLogs: false, bizData: null, bizFetchedAt: 0, bizBusy: false, bizErr: '', publishBusy: false };
 
 const app = document.getElementById('app');
 const nav = document.getElementById('nav');
@@ -47,7 +47,21 @@ const PHASE = { regl: 'Regl dönemi', folikuler: 'Foliküler evre', luteal: 'Lut
 const CONF = { dusuk: 'düşük güven', orta: 'orta güven', yuksek: 'yüksek güven' };
 const DOT = { regl: '#E0725A', folikuler: '#7E74C9', dogurgan: '#5CC5AE', luteal: '#A99CF0', gec: '#F0BE7A' };
 
-const coreSettings = () => ({
+// Partner Takvim'i: sahibin paylaştığı geçmiş, aynı görünümlerle ama salt okunur gösterilir.
+// Çizim sırasında state'in veri alanları geçici olarak sahibin verisiyle değiştirilir.
+function withOwnerData(fn) {
+  const h = state.bizData && state.bizData.summary && state.bizData.summary.hist;
+  if (!h || !Array.isArray(h.periods) || !Array.isArray(h.days)) return null;
+  const saved = { periods: state.periods, days: state.days, dayIdx: state.dayIdx, readOnly: state.readOnly, ownerCfg: state.ownerCfg };
+  state.periods = h.periods.filter((p) => p && typeof p.start === 'string');
+  state.days = h.days.filter((d) => d && typeof d.date === 'string');
+  state.dayIdx = new Map(state.days.map((d) => [d.date, d]));
+  state.readOnly = true;
+  state.ownerCfg = h.cfg || {};
+  try { return fn(); } finally { Object.assign(state, saved); }
+}
+
+const coreSettings = () => (state.readOnly ? { cyclePrior: Number(state.ownerCfg.cyclePrior) || null, lutealLength: Number(state.ownerCfg.lutealLength) || DEFAULTS.lutealLength } : {
   // Kullanıcının kendi söylediği tipik döngü. Söylemediyse nüfus ortalaması kullanılır.
   cyclePrior: Number(state.settings.cycleLength) || null,
   lutealLength: Number(state.settings.lutealLength) || DEFAULTS.lutealLength,
@@ -324,7 +338,7 @@ function renderNav(route) {
   const item = (r, label, icon, dot) => `<a href="#/${r}" ${route === r ? 'aria-current="page"' : ''}>${icon}<span>${label}</span>${dot ? '<i class="ndot" aria-label="yeni not"></i>' : ''}</a>`;
   const unread = unreadNotes() > 0;
   nav.innerHTML = isPartner()
-    ? `<div class="nav-inner">${item('', 'Bugün', ICON.bugun)}${item('biz', 'Notlar', ICON.biz, unread)}${item('ayarlar', 'Ayarlar', ICON.ayarlar)}</div>`
+    ? `<div class="nav-inner">${item('', 'Bugün', ICON.bugun)}${item('takvim', 'Takvim', ICON.takvim)}${item('biz', 'Notlar', ICON.biz, unread)}${item('ayarlar', 'Ayarlar', ICON.ayarlar)}</div>`
     : `<div class="nav-inner">${item('', 'Bugün', ICON.bugun)}${item('takvim', 'Takvim', ICON.takvim)}${item('biz', 'Biz', ICON.biz, unread)}${item('ayarlar', 'Ayarlar', ICON.ayarlar)}</div>`;
 }
 
@@ -350,7 +364,9 @@ function heroHtml(r, today) {
   const ovPast = today > c.ovulation + 1;
   const ovLine = r.stats.ovulationSource === 'akinti'
     ? `Yumurtlama ${dm(c.ovulation)}, akıntıyla doğrulandı`
-    : `Yumurtlama ${ovPast ? 'büyük ihtimalle geçti' : `tahmini ${dm(c.ovulation)}, ±${c.ovulationHalf} gün`}`;
+    : r.stats.ovulationSource === 'akinti-olasi'
+      ? `Yumurtlama büyük ihtimalle ${dm(c.ovulation)}, ±2 gün`
+      : `Yumurtlama ${ovPast ? 'büyük ihtimalle geçti' : `tahmini ${dm(c.ovulation)}, ±${c.ovulationHalf} gün`}`;
   next += `<span class="hero-ov">${ovLine}</span>`;
   const pills = [];
   if (r.inFertile) pills.push(`<span class="pill fertile">${r.fertileSign && !(today >= c.fertileFrom && today <= c.fertileTo) ? 'Doğurgan belirti' : 'Doğurgan pencere'}</span>`);
@@ -446,6 +462,8 @@ function insightsHtml(r, today) {
   const todayLog = state.dayIdx.get(fromDayNum(today));
   if (r.peak && r.peak.confirmed && r.stats.ovulationSource === 'akinti') {
     cards.push(['t-deniz', 'Doruk gün doğrulandı', `Akıntın ${dm(toDayNum(r.peak.date))} günü en kaygan haline ulaştı ve sonra azaldı. Yumurtlama büyük ihtimalle o gün oldu. Sonraki regl tahmini buna göre güncellendi.`]);
+  } else if (r.peak && r.peak.confirmed && r.stats.ovulationSource === 'akinti-olasi') {
+    cards.push(['t-deniz', 'Olası doruk gün', `Bu döngüde yumurta akı kıvamı işaretlenmedi. En kaygan akıntı ${dm(toDayNum(r.peak.date))} günü kremsiydi ve sonra azaldı. Yumurtlama büyük ihtimalle o günlerde oldu, ±2 gün. Bazı kadınlarda en doğurgan akıntı yumurta akı gibi görünmez. Kaygan ya da ıslak hissettiren günlerde “Yumurta akı gibi”yi seçmek tahmini daraltır.`]);
   } else if (todayLog && todayLog.mucus === 3) {
     cards.push(['t-deniz', 'En doğurgan işaret', 'Yumurta akı kıvamı yumurtlamanın çok yakın olduğunu gösterir. Kıvam azaldıktan 3 gün sonra doruk gün doğrulanır.']);
   } else if (r.fertileSign) {
@@ -564,7 +582,7 @@ function shareAskHtml() {
   if (!serverReady() || isSharing() || state.settings.shareAsked) return '';
   return `<section class="group" style="padding:18px;display:flex;flex-direction:column;gap:12px" aria-labelledby="sa-h">
     <div class="row" style="gap:10px;color:var(--mor)">${ICON.biz}<h2 id="sa-h" style="font-size:19px;color:var(--murekkep)">Partnerinle paylaşmak ister misin?</h2></div>
-    <p class="small muted">Partnerin kendi telefonunda döngünün gününü, regl tahminini, doğurgan pencereni, günlük kaydını ve belirtilerini görür. Regl yaklaşınca, başlayınca ve gecikince ona da haber gider. Birbirinize not yazabilirsiniz. Her şey uçtan uca şifreli. İstediğin an kapatabilirsin.</p>
+    <p class="small muted">Partnerin kendi telefonunda döngünü, regl tahminini, doğurgan pencereni, tüm takvimini, akıntı ve belirti kayıtlarını görür. Regl yaklaşınca, başlayınca, gecikince, doğurgan pencere başlayınca ve şiddetli bir belirti girince ona da haber gider. Birbirinize not yazabilirsiniz. Her şey uçtan uca şifreli. İstediğin an kapatabilirsin.</p>
     <div class="row"><button class="btn primary" style="flex:1" data-act="share-quick">Paylaş</button><button class="btn" style="flex:1" data-act="share-later">Şimdilik hayır</button></div>
   </section>`;
 }
@@ -598,7 +616,7 @@ function viewCalendar(r) {
   for (let i = 0; i < days; i++) {
     const n = first + i;
     const logged = state.dayIdx.has(fromDayNum(n));
-    cells.push(`<button class="day ${marks.get(n) || ''} ${n === today ? 'today' : ''} ${logged ? 'logged' : ''}" data-act="day" data-n="${n}" aria-label="${dm(n)}">${i + 1}</button>`);
+    cells.push(`<button class="day ${marks.get(n) || ''} ${n === today ? 'today' : ''} ${logged ? 'logged' : ''}" data-act="${state.readOnly ? 'pday' : 'day'}" data-n="${n}" aria-label="${dm(n)}">${i + 1}</button>`);
   }
 
   const ok = r.state === 'tamam';
@@ -611,8 +629,11 @@ function viewCalendar(r) {
   };
   const maxLen = Math.max(35, ...cyc.map((c) => c.length), ok ? r.cycleDay : 0);
   const rows = [];
+  // Salt okunur görünümde satırlar düğme değil
+  const rowOpen = (start, label) => (state.readOnly ? '<div class="hist-row">' : `<button class="hist-row" data-act="edit-period" data-start="${start}" aria-label="${label}">`);
+  const rowClose = state.readOnly ? '</div>' : '</button>';
   if (ok) {
-    rows.push(`<button class="hist-row" data-act="edit-period" data-start="${ps[ps.length - 1].start}" aria-label="Son regl kaydını düzenle"><span class="when">${shortStart(ps[ps.length - 1].start, today)}</span><div class="bar"><i style="width:${(r.cycleDay / maxLen) * 100}%;background:repeating-linear-gradient(135deg,var(--lavanta) 0 3px,transparent 3px 7px)"></i></div><span class="len muted" style="font-weight:600">şu an</span></button>`);
+    rows.push(`${rowOpen(ps[ps.length - 1].start, 'Son regl kaydını düzenle')}<span class="when">${shortStart(ps[ps.length - 1].start, today)}</span><div class="bar"><i style="width:${(r.cycleDay / maxLen) * 100}%;background:repeating-linear-gradient(135deg,var(--lavanta) 0 3px,transparent 3px 7px)"></i></div><span class="len muted" style="font-weight:600">şu an</span>${rowClose}`);
   }
   const btBy = new Map((ok ? r.backtest : []).map((b) => [b.start, b]));
   const btText = (b) => (b.error === 0 ? 'tahmin tam tuttu' : `regl tahminden ${Math.abs(b.error)} gün ${b.error > 0 ? 'geç' : 'erken'} geldi`);
@@ -620,11 +641,12 @@ function viewCalendar(r) {
     const color = c.used ? (c.status === 'ok' ? 'var(--lavanta)' : 'var(--amber)') : '#C9C4DC';
     const b = btBy.get(c.start);
     const bits = [];
-    if (c.peak) bits.push(`doruk ${dms(toDayNum(c.peak))}${c.luteal ? `, luteal ${c.luteal} gün` : ''}`);
+    if (c.peak) bits.push(`${c.peakProbable ? 'olası doruk' : 'doruk'} ${dms(toDayNum(c.peak))}${c.luteal ? `, luteal ${c.luteal} gün` : ''}`);
     if (b) bits.push(btText(b));
     // Ek bilgi dar tarih sütununa değil, satırın altına tam genişlikte yazılır
     const extra = bits.length ? `<span class="xs muted sub">${bits.map((b) => b[0].toUpperCase() + b.slice(1)).join('. ')}.</span>` : '';
-    rows.push(`<button class="hist-row" data-act="edit-period" data-start="${c.start}" aria-label="${dm(toDayNum(c.start))} başlayan regl kaydını düzenle"><span class="when">${shortStart(c.start, today)}</span><div class="bar"><i style="width:${(c.length / maxLen) * 100}%;background:${color}"></i></div><span class="len">${c.length} gün</span>${extra}</button>`);
+    rows.push(`${rowOpen(c.start, `${dm(toDayNum(c.start))} başlayan regl kaydını düzenle`)}<span class="when">${shortStart(c.start, today)}</span><div class="bar"><i style="width:${(c.length / maxLen) * 100}%;background:${color}"></i></div><span class="len">${c.length} gün</span>${extra}${rowClose}`);
+    if (state.readOnly) return;
     if (!c.used && STATUS[c.status]) {
       const idx = ps.findIndex((p) => p.start === c.start);
       const nextStart = ps[idx + 1] && ps[idx + 1].start;
@@ -651,12 +673,54 @@ function viewCalendar(r) {
       <div class="cal">${cells.join('')}</div>
       <div class="legend">${lg('m-period', 'Regl')}${lg('m-pred', 'Regl tahmini')}${lg('m-fertile', 'Doğurgan')}${lg('m-ov', 'Yumurtlama')}<span class="key">Altta nokta: kayıt var</span></div>
     </div>
-    <p class="xs muted" style="margin-top:-14px;padding:0 6px">Bir güne dokunarak o günün akıntı ve kanama kaydını girebilir, regl başlangıcı ekleyebilirsin.</p>
+    <p class="xs muted" style="margin-top:-14px;padding:0 6px">${state.readOnly ? 'Bir güne dokunarak o günün kaydını görebilirsin.' : 'Bir güne dokunarak o günün akıntı ve kanama kaydını girebilir, regl başlangıcı ekleyebilirsin.'}</p>
     <section class="section"><div class="row between"><h2>Geçmiş döngüler</h2>${ok && r.stats.usedCycles ? `<span class="xs muted">ortası ${r.cycleLength} gün</span>` : ''}</div>
-      <p class="xs muted" style="margin-top:-4px">Bir satıra dokunarak o reglin başlangıç ve bitiş tarihini düzeltebilirsin.</p>
+      ${cycleChartHtml(r)}
+      ${state.readOnly ? '' : '<p class="xs muted" style="margin-top:-4px">Bir satıra dokunarak o reglin başlangıç ve bitiş tarihini düzeltebilirsin.</p>'}
       <div class="hist">${rows.length ? rows.join('') : '<p class="small muted" style="padding:12px 0">İki regl girince ilk döngü burada görünür.</p>'}</div></section>
     ${symSectionHtml()}
     ${logListHtml(today)}`;
+}
+
+// Son 12 döngünün uzunluğu: zaman içinde nokta grafiği, FIGO 2018 normal aralığı (24-38 gün) bandıyla.
+// Çubuk değil nokta: sıfırdan başlamayan bir eksende çubuk boyları yanıltır.
+// Dolu nokta hesaba katılan döngü, halka hesaba katılmayan (aykırı, eksik kayıt şüphesi). Renk tek başına taşımaz.
+function cycleChartHtml(r) {
+  const cyc = (r.state === 'tamam' ? r.cycles : []).slice(-12);
+  if (cyc.length < 2) return '';
+  const W = 340, H = 168, L = 30, R = 60, T = 14, B = 24;
+  const lens = cyc.map((c) => Math.min(60, c.length));
+  const lo = Math.min(22, Math.min(...lens) - 2);
+  const hi = Math.max(40, Math.max(...lens) + 2);
+  const y = (v) => T + (H - T - B) * (1 - (v - lo) / (hi - lo));
+  const step = (W - L - R) / Math.max(1, cyc.length - 1);
+  const x = (i) => (cyc.length === 1 ? (L + W - R) / 2 : L + i * step);
+  const med = r.stats.usedCycles ? r.cycleLength : null;
+  const mon = new Intl.DateTimeFormat('tr-TR', { timeZone: 'UTC', month: 'short' });
+  const parts = [];
+  parts.push(`<rect x="${L - 4}" y="${y(38)}" width="${W - L - R + 8}" height="${y(24) - y(38)}" rx="6" fill="var(--lavanta-acik)" opacity=".65"/>`);
+  parts.push(`<text x="${L - 8}" y="${y(38) + 4}" text-anchor="end" font-size="10" fill="var(--ikincil)">38</text>`);
+  parts.push(`<text x="${L - 8}" y="${y(24) + 4}" text-anchor="end" font-size="10" fill="var(--ikincil)">24</text>`);
+  if (med) {
+    parts.push(`<line x1="${L - 4}" x2="${W - R + 4}" y1="${y(med)}" y2="${y(med)}" stroke="var(--ikincil)" stroke-width="1" stroke-dasharray="3 4"/>`);
+    parts.push(`<text x="${W - R + 8}" y="${y(med) + 4}" font-size="10" fill="var(--ikincil)">ortanca ${med}</text>`);
+  }
+  parts.push(`<polyline points="${lens.map((v, i) => `${x(i)},${y(v)}`).join(' ')}" fill="none" stroke="var(--cizgi)" stroke-width="2" stroke-linejoin="round"/>`);
+  cyc.forEach((c, i) => {
+    const cx = x(i), cy = y(lens[i]);
+    const out = c.length < 24 || c.length > 38;
+    if (c.used) parts.push(`<circle cx="${cx}" cy="${cy}" r="5.5" fill="${c.status === 'ok' ? 'var(--chart-ok)' : 'var(--chart-out)'}" stroke="var(--yuzey)" stroke-width="2"/>`);
+    else parts.push(`<circle cx="${cx}" cy="${cy}" r="4.5" fill="var(--yuzey)" stroke="var(--chart-out)" stroke-width="2"/>`);
+    // Seçici etiket: son döngü ve normal aralık dışındakiler ya da hesaba katılmayanlar
+    if (i === cyc.length - 1 || out || !c.used) parts.push(`<text x="${cx}" y="${cy - 10}" text-anchor="middle" font-size="11" font-weight="600" fill="var(--murekkep)">${c.length}${c.length > 60 ? '+' : ''}</text>`);
+    const first = i === 0 || d2(toDayNum(c.start)).getUTCMonth() !== d2(toDayNum(cyc[i - 1].start)).getUTCMonth();
+    if (first || cyc.length <= 8) parts.push(`<text x="${cx}" y="${H - 6}" text-anchor="middle" font-size="10" fill="var(--ikincil)">${mon.format(d2(toDayNum(c.start)))}</text>`);
+    const desc = `${dm(toDayNum(c.start))} başlayan döngü ${c.length} gün${out ? ', normal aralığın dışında' : ''}${c.used ? '' : ', tahminde hesaba katılmıyor'}`;
+    parts.push(`<rect class="hit" x="${cx - Math.max(10, step / 2)}" y="${T - 6}" width="${Math.max(20, step)}" height="${H - T - B + 12}" data-act="cyc-dot" data-desc="${esc(desc)}" tabindex="0" role="button" aria-label="${esc(desc)}"><title>${esc(desc)}</title></rect>`);
+  });
+  const anyOut = cyc.some((c) => !c.used);
+  return `<div class="cyc-chart"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Son ${cyc.length} döngünün uzunluğu">${parts.join('')}</svg>
+    <div class="cyc-key"><span><i style="background:var(--chart-ok)"></i>Döngü uzunluğu</span>${anyOut ? '<span><i style="background:var(--yuzey);box-shadow:inset 0 0 0 2px var(--chart-out)"></i>Tahminde hesaba katılmıyor</span>' : ''}<span><i style="background:var(--lavanta-acik);border-radius:3px"></i>Normal aralık, 24-38 gün (FIGO)</span></div></div>`;
 }
 
 function symSectionHtml() {
@@ -678,7 +742,7 @@ function symSectionHtml() {
   return `<section class="section" aria-labelledby="sy-h"><h2 id="sy-h">Belirtiler</h2>
     ${table}
     ${list}
-    <p class="xs muted">Bir belirtinin reglden önceki 5 gündeki ortalaması döngünün 6-10. günlerindekinden ölçeğin en az %30’u kadar yüksekse o döngüde artmış sayılır. Değerlendirilen döngülerin çoğunda tekrarlanırsa örüntü olarak gösterilir. Yöntem klinikte kullanılan DRSP günlüğüne dayanır ama teşhis koymaz. Belirtiler hayatını zorlaştırıyorsa bu kayıtları doktoruna göstermek işe yarar.</p></section>`;
+    <p class="xs muted">Bir belirtinin reglden önceki 5 gündeki ortalaması döngünün 6-10. günlerindekinden ölçeğin en az %30’u kadar yüksekse o döngüde artmış sayılır. Değerlendirilen döngülerin çoğunda tekrarlanırsa örüntü olarak gösterilir. Yöntem klinikte kullanılan DRSP günlüğüne dayanır ama teşhis koymaz.${state.readOnly ? '' : ' Belirtiler hayatını zorlaştırıyorsa bu kayıtları doktoruna göstermek işe yarar.'}</p></section>`;
 }
 
 function logListHtml(today) {
@@ -691,11 +755,11 @@ function logListHtml(today) {
     if (typeof d.mucus === 'number') tags.push(tag('t-m', `Akıntı: ${MUCUS_LABELS[d.mucus].toLowerCase()}`));
     if (typeof d.bleeding === 'number') tags.push(tag('t-b', `Kanama: ${BLEEDING_LABELS[d.bleeding].toLowerCase()}`));
     tags.push(...symTags(d.sym, tag));
-    return `<button class="log-row" data-act="day" data-n="${n}" aria-label="${dm(n)} kaydını düzenle"><span class="when">${n === today ? 'Bugün' : shortStart(d.date, today)}</span><span class="tags">${tags.join('')}</span><span class="chev" aria-hidden="true">›</span></button>`;
+    return `<button class="log-row" data-act="${state.readOnly ? 'pday' : 'day'}" data-n="${n}" aria-label="${dm(n)} kaydı"><span class="when">${n === today ? 'Bugün' : shortStart(d.date, today)}</span><span class="tags">${tags.join('')}</span><span class="chev" aria-hidden="true">›</span></button>`;
   });
   const more = all.length > shown.length ? `<button class="btn link" data-act="more-logs">${all.length - shown.length} kayıt daha göster</button>` : '';
   return `<section class="section" aria-labelledby="ll-h"><h2 id="ll-h">Günlük kayıtlar</h2>
-    <p class="xs muted" style="margin-top:-4px">Düzeltmek için bir güne dokun. Takvimde de herhangi bir güne dokunarak kayıt ekleyip değiştirebilirsin.</p>
+    ${state.readOnly ? '' : '<p class="xs muted" style="margin-top:-4px">Düzeltmek için bir güne dokun. Takvimde de herhangi bir güne dokunarak kayıt ekleyip değiştirebilirsin.</p>'}
     <div class="hist">${rows.length ? rows.join('') : '<p class="small muted" style="padding:12px 0">Henüz günlük kayıt yok.</p>'}</div>${more}</section>`;
 }
 
@@ -819,6 +883,21 @@ function sheetHtml(s) {
     parts.push('<button class="btn link" data-act="close">Kapat</button>');
     return parts.join('');
   }
+  if (s.type === 'pday') {
+    const h = state.bizData && state.bizData.summary && state.bizData.summary.hist;
+    const iso = fromDayNum(s.n);
+    const log = h ? h.days.find((d) => d.date === iso) : null;
+    const tag = (cls, t) => `<span class="pill-s ${cls}">${t}</span>`;
+    const tags = [];
+    if (log && typeof log.mucus === 'number') tags.push(tag('t-m', `Akıntı: ${MUCUS_LABELS[log.mucus].toLowerCase()}`));
+    if (log && typeof log.bleeding === 'number') tags.push(tag('t-b', `Kanama: ${BLEEDING_LABELS[log.bleeding].toLowerCase()}`));
+    if (log) tags.push(...symTags(log.sym, tag));
+    const start = h && h.periods.some((p) => p.start === iso);
+    return `${grab}<h2 id="sheet-title">${F.wd.format(d2(s.n))}</h2>
+      ${start ? '<p class="small"><b>Regl bu gün başladı.</b></p>' : ''}
+      ${tags.length ? `<div class="row" style="flex-wrap:wrap;gap:8px">${tags.join('')}</div>` : '<p class="small muted">Bu gün için kayıt yok.</p>'}
+      <button class="btn primary big" data-act="close">Tamam</button>`;
+  }
   if (s.type === 'push-log') {
     const head = `${grab}<h2 id="sheet-title">Son bildirimler</h2>`;
     if (s.loading) return `${head}<p class="small muted">Sunucudan alınıyor…</p>`;
@@ -854,7 +933,7 @@ function sheetHtml(s) {
   }
   if (s.type === 'biz-close') {
     return `${grab}<h2 id="sheet-title">Paylaşım kapatılsın mı?</h2>
-      <p class="small muted">Partnerin artık hiçbir şey göremez. Sunucudaki şifreli özet ve tüm notlar silinir. Yeniden açarsan yeni bir davet bağlantısı gerekir.</p>
+      <p class="small muted">Partnerin artık hiçbir şey göremez. Sunucudaki şifreli özet ve tüm notlar silinir. Partnerine paylaşımın kapandığı bildirilir, içerik bildirilmez. Yeniden açarsan yeni bir davet bağlantısı gerekir.</p>
       <button class="btn kil big" data-act="biz-close">Kapat ve sil</button>
       <button class="btn link" data-act="close">Vazgeç</button>`;
   }
@@ -961,14 +1040,16 @@ const SHARE_PICKS = [
 ];
 // Paylaşım açıksa her şey görünür. Tek kontrol paylaşımı açıp kapatmak.
 const DEFAULT_PICKS = { tahmin: true, evre: true, dogurgan: true, gunluk: true };
-// 0.7.0'dan önce paylaşımı daha az bilgiyle açanlar: sahibi onaylayana kadar eski seçimleri geçerli kalır.
+// Paylaşımın kapsamı zamanla genişledi. Daha dar kapsamla açılmış bir paylaşım, sahibi yeni kapsamı
+// görüp onaylayana kadar eski kapsamında kalır. 2: tüm geçmiş ve ek bildirimler (0.10.0).
+const SHARE_SCOPE = 2;
 const legacyShare = () => {
   const s = state.settings.share;
-  if (!s || !s.on || s.allAck) return false;
-  return (s.picks && Object.values(s.picks).some((v) => v === false)) || s.notifyPartner === false;
+  return !!(s && s.on && s.scope !== SHARE_SCOPE);
 };
-const effectivePicks = () => (legacyShare() ? { ...DEFAULT_PICKS, ...state.settings.share.picks } : { ...DEFAULT_PICKS });
-const partnerAlertsOn = () => isSharing() && !(legacyShare() && state.settings.share.notifyPartner === false);
+const oldPicksNarrow = (s) => !s.allAck && ((s.picks && Object.values(s.picks).some((v) => v === false)) || s.notifyPartner === false);
+const effectivePicks = () => (legacyShare() && oldPicksNarrow(state.settings.share) ? { ...DEFAULT_PICKS, ...state.settings.share.picks } : { ...DEFAULT_PICKS });
+const partnerAlertsOn = () => isSharing() && !(legacyShare() && oldPicksNarrow(state.settings.share) && state.settings.share.notifyPartner === false);
 
 function channelRef() {
   if (isPartner()) { const p = state.settings.partner; return { id: p.id, key: p.key, token: p.token, me: 'p' }; }
@@ -1024,6 +1105,16 @@ function shareSummary(r, all) {
   if (picks.gunluk) {
     const log = state.dayIdx.get(iso(todayNum()));
     if (log) out.log = { date: log.date, mucus: log.mucus, bleeding: log.bleeding, sym: log.sym };
+  }
+  // Tüm geçmiş: partner kendi telefonunda aynı takvimi, geçmiş döngüleri ve belirti haritasını görür.
+  // Son 400 gün yeterli (örüntüler ve 12 döngülük grafik için). Widget için gönderilmez, orada gerekmez.
+  if (!all && !legacyShare()) {
+    const from = fromDayNum(todayNum() - 400);
+    out.hist = {
+      periods: state.periods.map((p) => ({ start: p.start, end: p.end, confirmed: p.confirmed })),
+      days: state.days.filter((d) => d.date >= from).map((d) => ({ date: d.date, mucus: d.mucus, bleeding: d.bleeding, sym: d.sym })),
+      cfg: coreSettings(),
+    };
   }
   return out;
 }
@@ -1121,20 +1212,58 @@ async function resyncPush() {
 // ---------- zamanlanmış uyarılar ----------
 // Plan değişince (yeni regl, tahmin kayması, ayar) liste baştan gönderilir. Sunucu eski listeyi siler.
 let alertBusy = false;
+// Anlık olaylar (yumurtlama doğrulandı, şiddetli belirti): birkaç dakika sonra partnere gider.
+// Bu sürede geri alınırsa (belirti düşürüldü, kayıt silindi) koşulu tutmadığı için listeden düşer.
+function addShareEvent(ev) {
+  const sh = state.settings.share;
+  if (!isSharing() || legacyShare()) return Promise.resolve();
+  const events = (sh.events || []).filter((e) => e.key !== ev.key && Date.now() < e.at + 10 * 60000);
+  return saveSettings({ share: { ...sh, events: [...events, ev].slice(-6) } });
+}
+
+function eventMsg(e, r, name) {
+  if (e.type === 'peak') {
+    return r.peak && r.peak.confirmed && r.peak.date === e.iso ? peakMsg(name, toDayNum(e.iso), r.peak.probable) : null;
+  }
+  if (e.type === 'sym') {
+    const d = state.dayIdx.get(e.iso);
+    const label = (SYMPTOMS.find(([k]) => k === e.k) || [])[1];
+    return d && d.sym && d.sym[e.k] === 3 && label ? symMsg(name, label) : null;
+  }
+  return null;
+}
+
+let alertAgain = false;
 async function syncAlerts(r) {
-  if (isPartner() || !serverReady() || alertBusy) return;
+  if (isPartner() || !serverReady()) return;
+  if (alertBusy) { alertAgain = true; return; }
   alertBusy = true;
+  alertAgain = false;
   try {
     let n = notifyCfg();
-    const sh = state.settings.share || {};
     const ownOn = !!(n.enabled && n.id && state.settings.alertsOn !== false);
     const partnerOn = partnerAlertsOn();
     const picks = effectivePicks();
-    const plan = planAlerts(r, { own: ownOn, partner: partnerOn, picks, name: sh.myName || '' });
+    const extras = partnerOn && !legacyShare();
+    // Yumurtlama bu hafta doğrulandıysa bir kez haber ver
+    if (extras && picks.dogurgan && r.peak && r.peak.confirmed && r.peak.date !== (state.settings.share.peakSent || '') && todayNum() - toDayNum(r.peak.date) <= 7) {
+      await saveSettings({ share: { ...state.settings.share, peakSent: r.peak.date } });
+      await addShareEvent({ key: `peak:${r.peak.date}`, type: 'peak', iso: r.peak.date, at: Date.now() + 60000 });
+    }
+    const sh = state.settings.share || {};
+    const name = sh.myName || '';
+    const plan = planAlerts(r, { own: ownOn, partner: partnerOn, picks, name, extras });
     // Yeni regl başlangıcı: birkaç dakika sonra partnere "başladı" gider. Geri alınırsa listeden düşer.
     const sa = sh.startAlert;
     if (partnerOn && sa && (picks.tahmin || picks.evre) && state.periods.some((p) => p.start === sa.iso) && Date.now() < sa.at + 10 * 60000) {
-      plan.partner.push({ at: sa.at, msg: startedMsg(sh.myName || '') });
+      plan.partner.push({ at: sa.at, msg: startedMsg(name) });
+    }
+    if (extras) {
+      for (const e of sh.events || []) {
+        if (Date.now() >= e.at + 10 * 60000) continue;
+        const msg = eventMsg(e, r, name);
+        if (msg) plan.partner.push({ at: e.at, msg });
+      }
     }
     if (n.enabled && n.id) {
       const h = await cloud.hashText(JSON.stringify(plan.own));
@@ -1153,7 +1282,10 @@ async function syncAlerts(r) {
         await saveSettings({ share: { ...state.settings.share, alertsHash: h } });
       }
     }
-  } catch { /* çevrimdışı: bir sonraki açılışta tekrar denenir */ } finally { alertBusy = false; }
+  } catch { /* çevrimdışı: bir sonraki açılışta tekrar denenir */ } finally {
+    alertBusy = false;
+    if (alertAgain) { alertAgain = false; syncAlerts(runPrediction()); }
+  }
 }
 
 // Bildirimler açıksa, karşı taraf not yazınca bu telefona haber gelsin
@@ -1169,6 +1301,18 @@ async function ensureLinks() {
     await biz.linkSub(ch.id, ch.token, n.id, n.token);
     await saveSettings({ [holder]: { ...state.settings[holder], linkedSub: n.id } });
   } catch { /* sonra tekrar denenir */ } finally { linking = false; }
+}
+
+// Tek dokunuşla durum: sahibi kendi hâlini, partner hazır bir cevabı gönderir.
+// Not olarak saklanır ve karşı tarafa metniyle bildirim gider.
+const QUICK_OWNER = ['Bugün halsizim', 'Kramp var, sıcak su torbası iyi gelir', 'Biraz yalnız kalmak istiyorum', 'Sarılmaya ihtiyacım var', 'Tatlı bir şey çok iyi olur', 'Bugün iyiyim'];
+const QUICK_PARTNER = ['Yanındayım', 'Geliyorum', 'Bir şey getireyim mi?', 'Sen dinlen, ben hallederim', 'Seni seviyorum'];
+
+function quickHtml() {
+  const list = isPartner() ? QUICK_PARTNER : QUICK_OWNER;
+  return `<section class="section" aria-labelledby="qk-h"><h2 id="qk-h">${isPartner() ? 'Hızlı cevap' : 'Durumunu gönder'}</h2>
+    <div class="chips sym">${list.map((t, i) => `<button class="sym-btn" data-act="quick-note" data-i="${i}">${esc(t)}</button>`).join('')}</div>
+    <span class="xs muted">Dokununca not olarak gider ve partnerine bildirimle ulaşır.</span></section>`;
 }
 
 function notesHtml(ch, d) {
@@ -1189,10 +1333,12 @@ function notesHtml(ch, d) {
 
 function legacyNoticeHtml() {
   const s = state.settings.share;
-  const hidden = SHARE_PICKS.filter(([k]) => s.picks && s.picks[k] === false).map(([, t]) => t.toLowerCase());
-  if (s.notifyPartner === false) hidden.push('bildirimler');
+  const narrow = oldPicksNarrow(s);
+  const hidden = narrow ? SHARE_PICKS.filter(([k]) => s.picks && s.picks[k] === false).map(([, t]) => t.toLowerCase()) : [];
+  if (narrow && s.notifyPartner === false) hidden.push('regl bildirimleri');
+  hidden.push('tüm geçmişin (takvim, döngüler, akıntı ve belirti kayıtları)', 'doğurgan pencere, yumurtlama ve şiddetli belirti bildirimleri');
   return `<div class="notice warn" style="display:flex;flex-direction:column;gap:10px">
-    <p class="small"><b>Paylaşım artık her şeyi kapsıyor.</b> Şu an partnerin şunları görmüyor: ${hidden.join(', ')}. Devam edersen bunlar da paylaşılır. İstemezsen paylaşımı kapatabilirsin.</p>
+    <p class="small"><b>Paylaşım artık her şeyi kapsıyor.</b> Şu an partnerin şunları görmüyor: ${hidden.join(', ')}. Devam edersen bunlar da paylaşılır. Paylaşımı kapatırsan partnerine kapandığı bildirilir.</p>
     <div class="row"><button class="btn primary" style="flex:1" data-act="share-ack">Devam et</button><button class="btn" style="flex:1" data-act="biz-ask-close">Paylaşımı kapat</button></div></div>`;
 }
 
@@ -1204,7 +1350,7 @@ function viewBiz() {
     const ch = channelRef();
     const d = state.bizData;
     if (d && d.closed) return `${head}<div class="notice warn">Paylaşım kapatılmış. Yeniden bağlanmak için yeni bir davet bağlantısı gerekiyor.</div><button class="btn" data-act="biz-leave">Bağlantıyı kaldır</button>`;
-    return `${head}${state.bizErr ? `<div class="notice warn small">${esc(state.bizErr)}</div>` : ''}${notesHtml(ch, d)}`;
+    return `${head}${state.bizErr ? `<div class="notice warn small">${esc(state.bizErr)}</div>` : ''}${d && d.summary ? quickHtml() : ''}${notesHtml(ch, d)}`;
   }
   const s = state.settings.share || {};
   if (!s.on) {
@@ -1212,14 +1358,14 @@ function viewBiz() {
       <section class="hero" style="padding:24px 22px">${starsSvg()}
         <div class="hero-text" style="align-items:flex-start;text-align:left;gap:10px">
           <span class="hero-day" style="font-size:28px">Partnerinle paylaş</span>
-          <span class="hero-phase">Seçtiğin bilgileri partnerin kendi telefonunda görür. Birbirinize destek notu yazabilirsiniz. Her şey uçtan uca şifreli, sunucu içeriği okuyamaz.</span>
+          <span class="hero-phase">Partnerin döngünü, tahminleri, tüm takvimini ve kayıtlarını kendi telefonunda görür. Birbirinize destek notu yazabilirsiniz. Her şey uçtan uca şifreli, sunucu içeriği okuyamaz.</span>
         </div></section>
       <div class="group">
         <div class="item"><label class="t" for="b-me"><span>Adın</span><span class="xs muted">Partnerin bunu görür.</span></label><input id="b-me" class="text-in" data-bset="myName" value="${esc(s.myName || '')}" maxlength="24"></div>
         <div class="item"><label class="t" for="b-p"><span>Partnerinin adı</span></label><input id="b-p" class="text-in" data-bset="partnerName" value="${esc(s.partnerName || '')}" maxlength="24"></div>
       </div>
       <button class="btn primary big" data-act="biz-open">Paylaşımı aç</button>
-      <p class="note">Paylaşımı istediğin an kapatabilirsin. Kapatınca sunucudaki her şey silinir.</p>
+      <p class="note">Paylaşımı istediğin an kapatabilirsin. Kapatınca sunucudaki her şey silinir ve partnerine kapandığı bildirilir.</p>
       <button class="btn link" data-act="open-join">Partnerin seni davet ettiyse bağlantıyı yapıştır</button>`;
   }
   const d = state.bizData;
@@ -1234,9 +1380,11 @@ function viewBiz() {
     ${s.err ? `<div class="notice warn small">${esc(s.err)}</div>` : ''}
     <div class="group">${status}</div>
     ${legacyShare() ? legacyNoticeHtml() : ''}
+    ${d && d.joinedAt ? quickHtml() : ''}
     <section class="section"><h3>${pname} neleri görüyor?</h3><div class="group">
       ${SHARE_PICKS.filter(([k]) => picks[k]).map(([, t, sub]) => `<div class="item"><span class="t"><span>${t}</span><span class="xs muted">${sub}</span></span><span class="badge ok">${ICON.check}</span></div>`).join('')}
-      ${partnerAlertsOn() ? `<div class="item"><span class="t"><span>Bildirimler</span><span class="xs muted">Regl yaklaşınca, başlayınca ve gecikince ${pnameMid} telefonundan haberdar olur.</span></span><span class="badge ok">${ICON.check}</span></div>` : ''}
+      ${legacyShare() ? '' : `<div class="item"><span class="t"><span>Tüm geçmiş</span><span class="xs muted">Takvim, geçmiş döngüler, akıntı ve belirti kayıtları, belirti haritası</span></span><span class="badge ok">${ICON.check}</span></div>`}
+      ${partnerAlertsOn() ? `<div class="item"><span class="t"><span>Bildirimler</span><span class="xs muted">Regl yaklaşınca, başlayınca ve gecikince${legacyShare() ? '' : ', doğurgan pencere başlayınca, yumurtlama doğrulanınca ve şiddetli bir belirti girince'} ${pnameMid} telefonundan haberdar olur.</span></span><span class="badge ok">${ICON.check}</span></div>` : ''}
     </div><p class="xs muted" style="padding:8px 6px 0">Görmesini istemediğin bir şey olursa paylaşımı kapatabilirsin. Kapatınca sunucudaki her şey silinir.</p></section>
     <section class="section"><h3>Adlar</h3><div class="group">
       <div class="item"><label class="t" for="b-me"><span>Adın</span><span class="xs muted">Bildirimlerde ve notlarda görünür.</span></label><input id="b-me" class="text-in" data-bset="myName" value="${esc(s.myName || '')}" maxlength="24"></div>
@@ -1289,7 +1437,7 @@ function viewPartnerHome() {
     const nf = toDayNum(s.nextFrom), nt = toDayNum(s.nextTo), nx = toDayNum(s.next);
     lines.push(today > nt ? `<span class="hero-next">Regl beklenen aralığı geçti</span>` : `<span class="hero-next">Sonraki regl <b>${range(nf, nt)}</b></span><span class="xs" style="color:#BDB5E8">En olası ${dm(nx)}, ${rel(nx, today)}</span>`);
   }
-  if (s.ovulation) lines.push(`<span class="hero-ov">Yumurtlama ${s.ovSource === 'akinti' ? `${dm(toDayNum(s.ovulation))}, akıntıyla doğrulandı` : `tahmini ${dm(toDayNum(s.ovulation))}, ±${s.ovulationHalf || 3} gün`}</span>`);
+  if (s.ovulation) lines.push(`<span class="hero-ov">Yumurtlama ${s.ovSource === 'akinti' ? `${dm(toDayNum(s.ovulation))}, akıntıyla doğrulandı` : s.ovSource === 'akinti-olasi' ? `büyük ihtimalle ${dm(toDayNum(s.ovulation))}, ±2 gün` : `tahmini ${dm(toDayNum(s.ovulation))}, ±${s.ovulationHalf || 3} gün`}</span>`);
   const hidden = SHARE_PICKS.filter(([k]) => s.picks && !s.picks[k]).map(([, t]) => t.toLowerCase());
   const log = s.log && s.log.date === fromDayNum(today) ? s.log : null;
   const logCard = log ? `<div class="group" style="padding:14px 18px"><div class="row" style="flex-wrap:wrap;gap:8px"><span class="small" style="font-weight:600">Bugünkü kayıt</span>${typeof log.mucus === 'number' ? `<span class="pill-s t-m">Akıntı: ${MUCUS_LABELS[log.mucus].toLowerCase()}</span>` : ''}${typeof log.bleeding === 'number' ? `<span class="pill-s t-b">Kanama: ${BLEEDING_LABELS[log.bleeding].toLowerCase()}</span>` : ''}${symTags(log.sym, (c, t) => `<span class="pill-s ${c}">${t}</span>`).join('')}</div></div>` : '';
@@ -1303,6 +1451,19 @@ function viewPartnerHome() {
     ${lastTheirs ? `<a class="group" href="#/biz" style="display:block;padding:16px 18px;text-decoration:none"><span class="xs muted">${esc(lastTheirs.name || name)}, ${ago(lastTheirs.at)}</span><p style="margin-top:4px">${esc(lastTheirs.text)}</p></a>` : ''}
     <a class="btn big" href="#/biz">Not yaz</a>
     <p class="note">Son güncelleme ${ago(s.publishedAt || s.at)}.${hidden.length ? ` Paylaşılmayanlar: ${hidden.join(', ')}.` : ''}</p>`;
+}
+
+function viewPartnerCalendar() {
+  const today = todayNum();
+  const out = withOwnerData(() => viewCalendar(runPrediction()));
+  if (out !== null) {
+    const s = state.bizData.summary;
+    const name = esc((s && s.name) || state.settings.partner.ownerName || 'Partnerin');
+    return out.replace(topBar(today), `${topBar(today)}<p class="xs muted" style="margin-top:-8px">${name} paylaşıyor. Burada sadece görüntüleyebilirsin.</p>`);
+  }
+  const d = state.bizData;
+  const msg = !d ? 'Yükleniyor…' : d.closed ? 'Paylaşım kapatılmış.' : 'Takvim henüz paylaşılmadı. Partnerin uygulamayı güncelleyip paylaşımı onaylayınca burada görünür.';
+  return `${topBar(today)}<p class="muted" style="padding:20px 6px">${msg}</p>`;
 }
 
 function viewPartnerSettings() {
@@ -1353,10 +1514,10 @@ function render() {
   const r = runPrediction();
   const rt = route();
   renderNav(rt);
-  if (isPartner()) app.innerHTML = rt === 'biz' ? viewBiz() : rt === 'ayarlar' ? viewSettings(r) : viewPartnerHome();
+  if (isPartner()) app.innerHTML = rt === 'biz' ? viewBiz() : rt === 'ayarlar' ? viewSettings(r) : rt === 'takvim' ? viewPartnerCalendar() : viewPartnerHome();
   else app.innerHTML = rt === 'takvim' ? viewCalendar(r) : rt === 'ayarlar' ? viewSettings(r) : rt === 'biz' ? viewBiz() : viewHome(r);
   if (rt === 'biz') markNotesSeen();
-  if (isPartner() || isSharing()) { if (rt === 'biz' || rt === '') refreshBiz(); }
+  if (isPartner() || isSharing()) { if (rt === 'biz' || rt === '' || (isPartner() && rt === 'takvim')) refreshBiz(); }
   if (isSharing()) maybePublish(r);
   if (!isPartner() && state.settings.widget) maybePublishWidget(r);
   syncAlerts(r);
@@ -1458,6 +1619,8 @@ async function onAct(el, ev) {
         if (Object.keys(sym).length) cur.sym = sym; else delete cur.sym;
         const label = SYMPTOMS.find(([x]) => x === k)[1];
         msg = v ? `${label}: ${SEVERITY_LABELS[v].toLowerCase()}.` : `${label} kaldırıldı.`;
+        // Bugün şiddetli işaretlendiyse partnere birkaç dakika sonra haber gider (fikir değişirse gitmez)
+        if (v === 3 && iso === fromDayNum(todayNum())) await addShareEvent({ key: `sym:${iso}:${k}`, type: 'sym', iso, k, at: Date.now() + 2 * 60000 });
       }
       await db.saveDay(cur);
       toast(msg, () => db.saveDay(prevLog || { date: iso }));
@@ -1566,6 +1729,8 @@ async function onAct(el, ev) {
       updatePush(cfg).catch(() => toast('Sunucuya ulaşılamadı, sonra tekrar dener misin?'));
       break;
     }
+    case 'pday': openSheet({ type: 'pday', n: Number(el.dataset.n) }); break;
+    case 'cyc-dot': toast(`${el.dataset.desc}.`); break;
     case 'push-log': {
       openSheet({ type: 'push-log', loading: true });
       try {
@@ -1598,7 +1763,7 @@ async function onAct(el, ev) {
     case 'share-later': await saveSettings({ shareAsked: true }); render(); break;
     case 'share-ack': {
       const s = state.settings.share;
-      await saveSettings({ share: { ...s, picks: { ...DEFAULT_PICKS }, notifyPartner: true, allAck: true } });
+      await saveSettings({ share: { ...s, picks: { ...DEFAULT_PICKS }, notifyPartner: true, allAck: true, scope: SHARE_SCOPE } });
       render(); toast('Paylaşım güncellendi.'); break;
     }
     case 'share-quick': case 'biz-open': {
@@ -1609,7 +1774,7 @@ async function onAct(el, ev) {
       const ch = biz.newChannel();
       try {
         await biz.openChannel(ch);
-        await saveSettings({ share: { on: true, ...ch, myName: me, partnerName: pn, picks: { ...DEFAULT_PICKS }, allAck: true, lastHash: '', lastAt: 0 } });
+        await saveSettings({ share: { on: true, ...ch, myName: me, partnerName: pn, picks: { ...DEFAULT_PICKS }, allAck: true, scope: SHARE_SCOPE, lastHash: '', lastAt: 0 } });
         state.bizData = null; state.bizFetchedAt = 0;
         if (a === 'share-quick') location.hash = '#/biz';
         render(); toast('Paylaşım açıldı. Şimdi daveti gönder.');
@@ -1638,6 +1803,21 @@ async function onAct(el, ev) {
         await refreshBiz(true);
         toast('Not gönderildi.');
       } catch (e) { toast(e.message || 'Not gönderilemedi.'); } finally { el.disabled = false; }
+      break;
+    }
+    case 'quick-note': {
+      const list = isPartner() ? QUICK_PARTNER : QUICK_OWNER;
+      const text = list[Number(el.dataset.i)];
+      if (!text || el.disabled) return;
+      const ch = channelRef();
+      const myName = (isPartner() ? state.settings.partner.myName : state.settings.share.myName) || '';
+      el.disabled = true;
+      try {
+        const push = await sealAlert(ch.key, { title: 'Evre', body: myName ? `${myName}: ${text}` : text, url: './#/biz' });
+        await biz.sendNote(ch.id, ch.key, ch.token, text, myName, push);
+        await refreshBiz(true);
+        toast('Gönderildi.');
+      } catch (e) { toast(e.message || 'Gönderilemedi.'); } finally { el.disabled = false; }
       break;
     }
     case 'biz-ask-close': openSheet({ type: 'biz-close' }); break;
@@ -1733,6 +1913,15 @@ document.addEventListener('click', (ev) => {
   const el = ev.target.closest('[data-act]');
   if (!el || el.tagName === 'INPUT') return;
   onAct(el, ev).catch((e) => { console.error(e); toast('Bir şeyler ters gitti. Tekrar dener misin?'); });
+});
+
+// SVG içindeki role="button" öğeler klavyeyle de çalışsın (grafikteki noktalar)
+document.addEventListener('keydown', (ev) => {
+  if (ev.key !== 'Enter' && ev.key !== ' ') return;
+  const el = ev.target;
+  if (!(el instanceof SVGElement) || el.getAttribute('role') !== 'button' || !el.dataset.act) return;
+  ev.preventDefault();
+  onAct(el, ev).catch(() => {});
 });
 
 document.addEventListener('change', async (ev) => {

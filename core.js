@@ -210,19 +210,30 @@ export function dayMap(days) {
 // Doruk gün: [from, to] aralığında "yumurta akı" skorunun görüldüğü son gün.
 // Doğrulama: doruktan sonraki 5 gün içinde, daha düşük skorlu en az 3 kayıt (Billings "doruk + 3" kuralı).
 // Doruk gün yumurtlamaya çok yakındır: ortalama 0,3 gün sonrasına denk gelir (Hilgers ve ark. 1978).
+// Doruk gün (Billings): en doğurgan kalitedeki akıntının son günü. Ardından 5 gün içinde
+// daha düşük en az 3 kayıt gelirse doğrulanır ("doruk + 3").
+// Bazı kadınlarda en doğurgan akıntı yumurta akı gibi görünmez, kaygan ve kremsi kalır.
+// O döngüde hiç 3 puan yoksa en yüksek puanlı (2, kremsi) son gün "olası doruk" sayılır.
+// Olası doruk daha az kesindir: aralıklar 1 gün geniş tutulur, kişisel luteal süre öğrenilirken kullanılmaz.
+// Regl sonrasındaki erken kremsi günler yanıltmasın diye olası doruk en erken döngünün 9. günü olabilir
+// (Bull 2019: folikül evresi %95 aralığı 10-30 gün).
+const PROBABLE_MIN_DAY = 9;
 export function findPeak(map, from, to) {
-  let day = null;
-  for (let n = from; n <= to; n++) {
-    const d = map.get(n);
-    if (d && d.mucus === 3) day = n;
-  }
-  if (day === null) return null;
-  let lower = 0;
-  for (let n = day + 1; n <= Math.min(to, day + 5); n++) {
-    const d = map.get(n);
-    if (d && typeof d.mucus === 'number' && d.mucus < 3) lower++;
-  }
-  return { day, confirmed: lower >= 3 };
+  const scan = (level, minDay) => {
+    let day = null;
+    for (let n = from + minDay - 1; n <= to; n++) {
+      const d = map.get(n);
+      if (d && d.mucus === level) day = n;
+    }
+    if (day === null) return null;
+    let lower = 0;
+    for (let n = day + 1; n <= Math.min(to, day + 5); n++) {
+      const d = map.get(n);
+      if (d && typeof d.mucus === 'number' && d.mucus < level) lower++;
+    }
+    return { day, confirmed: lower >= 3, probable: level < 3 };
+  };
+  return scan(3, 1) || scan(2, PROBABLE_MIN_DAY);
 }
 
 // ---------- tahmin ----------
@@ -240,8 +251,9 @@ export function predict(periods, today, settings = {}, days = []) {
     const pk = findPeak(map, ps[i].s, ps[i + 1].s - 1);
     if (pk && pk.confirmed) {
       cycles[i].peak = fromDayNum(pk.day);
+      cycles[i].peakProbable = pk.probable;
       const lut = ps[i + 1].s - pk.day;
-      if (lut >= 7 && lut <= 19) cycles[i].luteal = lut;
+      if (lut >= 7 && lut <= 19 && !pk.probable) cycles[i].luteal = lut;
     }
   }
   const luteals = cycles.filter((c) => c.luteal).map((c) => c.luteal).slice(-cfg.maxCycles);
@@ -297,7 +309,8 @@ export function predict(periods, today, settings = {}, days = []) {
 
   if (peak && peak.confirmed) {
     // Sinyal sıralaması: doğrulanmış doruk gün takvim tahmininin yerine geçer.
-    const lHalf = clamp(Math.round(lutealSd), 1, 3);
+    const extra = peak.probable ? 1 : 0;
+    const lHalf = clamp(Math.round(lutealSd), 1, 3) + extra;
     const next = peak.day + luteal;
     w = {
       ...w,
@@ -305,13 +318,13 @@ export function predict(periods, today, settings = {}, days = []) {
       nextFrom: next - lHalf,
       nextTo: next + lHalf,
       ovulation: peak.day,
-      ovulationHalf: 1,
+      ovulationHalf: 1 + extra,
       fertileFrom: Math.min(peak.day - 5, firstWet ?? Infinity),
       fertileTo: peak.day + 1,
     };
-    ovulationSource = 'akinti';
-    ovulationConfidence = 'orta';
-    confidence = learned && lutealSd <= 1.5 ? 'yuksek' : 'orta';
+    ovulationSource = peak.probable ? 'akinti-olasi' : 'akinti';
+    ovulationConfidence = peak.probable ? 'dusuk' : 'orta';
+    confidence = !peak.probable && learned && lutealSd <= 1.5 ? 'yuksek' : 'orta';
   } else if (firstWet !== null && firstWet < w.fertileFrom) {
     // Akıntı takvimden önce başladıysa doğurgan pencere de erken açılır.
     w = { ...w, fertileFrom: firstWet };
@@ -356,7 +369,7 @@ export function predict(periods, today, settings = {}, days = []) {
     missingSuspected,
     current: w,
     upcoming,
-    peak: peak ? { date: fromDayNum(peak.day), confirmed: peak.confirmed } : null,
+    peak: peak ? { date: fromDayNum(peak.day), confirmed: peak.confirmed, probable: peak.probable } : null,
     luteal: { days: luteal, learned, samples: luteals.length },
     stats: {
       usedCycles: n,
