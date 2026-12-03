@@ -11,7 +11,7 @@ export const DAY_MS = 86400000;
 // lutealLength 13: yumurtlamadan sonraki regle kadar geçen süre. Bull ve ark. (2019, 612 bin döngü) ortalaması 12,4 gün.
 // lutealSd 2: yumurtlama belirsizliğine eklenen luteal sapma. Henry ve ark. (2024, 53 kadın, 676 döngü) toplam
 //   luteal varyansı 4,3 gün², sapma 2,1 gün. Kişi içi luteal oynamanın bir kısmı zaten döngü uzunluğunun sapmasında
-//   olduğu için gereken ek bundan küçüktür. Simülasyonda 2,5 ile yumurtlama aralığı %85-98 kapsıyordu (hedef %80),
+//   olduğu için gereken ek bundan küçüktür. Simülasyonda 2,5 ile yumurtlama aralığı %86-96 kapsıyordu (hedef %80),
 //   2 ile %82-95. 0.11.0'a kadar 2,5 idi (Bull 2019, %95 aralık 7-17 gün).
 // maxCycles 6: tahminde kullanılan son geçerli döngü sayısı. Eski döngüler bugünkü durumu temsil etmeyebilir.
 export const DEFAULTS = Object.freeze({
@@ -108,7 +108,9 @@ export function analyzeCycles(periods) {
     else if (Math.abs(c.length - ref) <= tol) c.status = 'ok';
     else if (c.length >= 1.7 * ref) c.status = 'olasi_eksik';
     else c.status = 'aykiri';
-    c.used = c.status === 'ok' || c.confirmed;
+    // 15 günden kısa döngü onaylansa da kullanılmaz: FIGO'ya göre regl döngüsü olamaz, ara kanamadır.
+    // 0.12.0'a kadar onaylı 1 günlük bir döngü tahmini 10 güne çekebiliyordu.
+    c.used = c.status === 'ok' || (c.confirmed && c.status !== 'cok_kisa');
   }
   return { periods: ps, cycles, reference: ref };
 }
@@ -266,6 +268,66 @@ export function lateUpdate(next, sd, today, level, residuals = []) {
   };
 }
 
+// ---------- doruk ile takvimin birleşimi ----------
+// Model (döngü = folikül + luteal):
+//   t = sonraki reglin takvim tahmininden sapması = ε_F + ε_w
+//   y = doruğun takvimin beklediği yumurtlama gününden sapması = −b + ε_F + δ
+//   ε_F: bu döngünün folikül sapması. Ağır kuyruklu: %80 N(0, σ_F²) + %18 N(0, en az 7²) + %2 N(0, 30²).
+//        Yumurtlama bazen stres, hastalık gibi nedenlerle bir hafta ve daha fazla gecikir.
+//   ε_w: kişi içi luteal oynama (1,2 gün), b: kişinin luteal ortalamasının bilinmeyen kısmı, δ: doruk-yumurtlama farkı.
+//   Her bileşen için koşullu normal: E[t|y] = σ_F²/V·y, Var[t|y] = σ_F² + σ_w² − σ_F⁴/V, V = σ_b² + σ_F² + σ_δ².
+// Doruk takvimle uyumluysa ikisi birleşir. Çok uzaksa geniş bileşen kazanır ve tahmin doruğu izler.
+// Geniş bileşenin payı %20: Fehring 2006'da kadınların %42,5'inde döngüler arası fark 7 günü aşıyor.
+// 0.12.0'da basit ters varyans birleşimi vardı: 29 günlük düzenli döngüde doruk 25. günde görülünce regli
+// 31. güne, yani doruktan 6 gün sonraya koyuyordu. Simülasyonda gecikmeli döngülerde isabet %41-69'du.
+const SIG_W = 1.2;
+const WIDE_P = 0.2;
+function peakPosterior({ calNext, sdCal, peakDay, luteal, lutealSd, nLut, sdPeak }) {
+  const sw2 = SIG_W ** 2;
+  const sb2 = nLut >= 2 ? lutealSd ** 2 / nLut : Math.max(1, lutealSd ** 2 - sw2);
+  const y = peakDay - (calNext - luteal);
+  // Üçüncü, çok geniş bileşen (%2, 30 gün): aylarca süren gecikmede (emzirme, PKOS, yoğun stres) doruğun tam izlenmesi için.
+  const comps = [[1 - WIDE_P, Math.max(1, sdCal ** 2 - sw2)], [WIDE_P - 0.02, Math.max(49, 9 * sdCal ** 2)], [0.02, 900]].map(([pi, sF2]) => {
+    const V = sb2 + sF2 + sdPeak ** 2;
+    return { w: pi * Math.exp(-(y * y) / (2 * V)) / Math.sqrt(V), m: calNext + (sF2 / V) * y, v: sF2 + sw2 - (sF2 * sF2) / V };
+  });
+  const tot = comps.reduce((a, c) => a + c.w, 0);
+  comps.forEach((c) => { c.w /= tot; });
+  const mean = comps.reduce((a, c) => a + c.w * c.m, 0);
+  const sd = Math.sqrt(comps.reduce((a, c) => a + c.w * (c.v + c.m * c.m), 0) - mean * mean);
+  const bin = (d, mu, s) => normCdf((d + 0.5 - mu) / s) - normCdf((d - 0.5 - mu) / s);
+  return { mass: (d) => comps.reduce((a, c) => a + c.w * bin(d, c.m, Math.sqrt(c.v)), 0), mean, sd, comps };
+}
+// Gün ızgarasında dağılım özeti: en olası gün, ortadaki q aralık, standart sapma.
+function massSummary(mass, lo, hi, q) {
+  const ps = [];
+  let total = 0;
+  for (let d = lo; d <= hi; d++) { const m = mass(d); ps.push(m); total += m; }
+  const a = (1 - q) / 2;
+  let acc = 0, from = null, to = hi, mode = lo, best = -1;
+  for (let i = 0; i < ps.length; i++) {
+    if (ps[i] > best) { best = ps[i]; mode = lo + i; }
+  }
+  for (let i = 0; i < ps.length; i++) {
+    acc += ps[i] / total;
+    if (from === null && acc >= a) from = lo + i;
+    if (acc >= 1 - a) { to = lo + i; break; }
+  }
+  return { from, to, mode };
+}
+// Gecikmede: bugünden öncesi atılır, kalan yeniden normalleştirilir (lateUpdate ile aynı çıktı).
+function lateFromMass(mass, today, level) {
+  const ps = [];
+  let total = 0;
+  for (let d = today; d <= today + 90; d++) { const m = mass(d); ps.push(m); total += m; }
+  if (!(total > 1e-12)) return null;
+  let acc = 0, to = today;
+  for (let i = 0; i < ps.length; i++) { acc += ps[i] / total; if (acc >= level.q) { to = today + i; break; } }
+  let mode = today, best = -1;
+  ps.forEach((m, i) => { if (m > best) { best = m; mode = today + i; } });
+  return { from: today, to, mode, pToday: ps[0] / total, p3: (ps[0] + ps[1] + ps[2]) / total };
+}
+
 // ---------- tahmin ----------
 
 function confidenceLabel(n, sd) {
@@ -283,7 +345,7 @@ function confidenceLabel(n, sd) {
 //   P(d) = Φ((d + 5,5 − μ)/σ) − Φ((d − 0,5 − μ)/σ)
 // İki kademe gösterilir: ihtimal %50 ve üstü "yüksek", %5 ve üstü "olası".
 // 0.11.0'a kadar pencere hep 7 gündü (yumurtlama −5 … +1). Belirsizlik hesaba katılmadığı için simülasyonda
-// gerçek doğurgan günlerin %22-48'i pencerenin dışında kalıyordu. Yeni pencerede %0,2-2,4 (README'deki tablo).
+// gerçek doğurgan günlerin %24-48'i pencerenin dışında kalıyordu. Yeni pencerede %0,2-3,2 (README'deki tablo).
 export const FERTILE_P = Object.freeze({ high: 0.5, possible: 0.05 });
 export function fertileProb(d, mu, sd) {
   return normCdf((d + 5.5 - mu) / sd) - normCdf((d - 0.5 - mu) / sd);
@@ -429,7 +491,7 @@ export function predict(periods, today, settings = {}, days = []) {
     bt = withShown(bt, level);
   }
   // İsabet, o gün ekranda gerçekten gösterilen tahminle ölçülür (shown*). 0.11.0'a kadar kalibrasyonsuz
-  // model aralığıyla ölçülüyordu. Düzenli döngüde ekranda %98 yazarken gösterilen aralıkların isabeti %87'ydi.
+  // model aralığıyla ölçülüyordu. Düzenli döngüde ekranda %97 yazarken gösterilen aralıkların isabeti %89'du.
   const recentBt = bt.slice(-8);
   const btStats = recentBt.length ? {
     m: recentBt.length,
@@ -445,6 +507,8 @@ export function predict(periods, today, settings = {}, days = []) {
   let w = cycleWindow(last.s, length, half, lcfg, periodLen, sdEff, level.z);
   // Sonraki regl tahmininin standart sapması (doruk gün görülürse daralır)
   let sdNow = sdEff;
+  // Doruk görüldüyse sonraki reglin gün gün dağılımı (gecikme hesabında da kullanılır)
+  let peakMass = null;
   let confidence = confidenceLabel(n, sd);
   let ovulationSource = 'takvim';
   let ovulationConfidence = 'dusuk';
@@ -454,29 +518,27 @@ export function predict(periods, today, settings = {}, days = []) {
   let firstWet = null;
   for (let k = last.s; k <= today; k++) {
     const d = map.get(k);
-    if (d && d.mucus >= 2) { firstWet = k; break; }
+    // Billings: kuru günlerden sonraki ilk değişim (yapışkan dahil) olası doğurgan dönemi açar.
+    // 0.12.0'a kadar sadece kremsi ve üstü sayılıyordu.
+    if (d && d.mucus >= 1) { firstWet = k; break; }
   }
 
   if (peak && peak.confirmed) {
     // Doruk gün yumurtlamaya yakındır ama aynı gün değildir. LH ölçümüyle karşılaştırmada doruk, yumurtlamaya
     // ±1 gün içinde %58, ±2 gün içinde %84 oranında denk geliyor. Olası doruk (kremsi) 1 gün daha belirsiz sayılır.
     const extra = peak.probable ? 1 : 0;
-    // Doruğa göre tahminin sapması: luteal süre + doruk-yumurtlama farkı. Luteal 3+ döngüde ölçüldüyse
-    // ölçülen sapma bu farkı zaten içerir.
-    const sdPk = (learned && luteals.length >= 3
-      ? lutealSd * Math.sqrt(1 + 1 / luteals.length)
-      : Math.hypot(lutealSd, PEAK_OV_SD)) + extra;
-    // Takvim tahmini atılmaz. İki tahmin güvenilirlikleriyle ağırlıklandırılır (ters varyans).
-    // 0.11.0'a kadar doruk bulununca takvim yok sayılıyordu ve aralık %80 yerine %63-68 tutuyordu.
-    const wPk = 1 / sdPk ** 2, wCal = 1 / sdEff ** 2;
-    const next = Math.round(((peak.day + luteal) * wPk + w.next * wCal) / (wPk + wCal));
-    sdNow = 1 / Math.sqrt(wPk + wCal);
-    const lHalf = halfFor(sdNow, level.z);
+    // Takvim doruğun rakibi değil, ön bilgisidir. Doruk takvimle uyumluysa ikisi birleşir. Çok uzaksa bu döngü
+    // olağan dışı sayılır ve tahmin doruğu izler (peakPosterior).
+    const post = peakPosterior({ calNext: w.next, sdCal: sdEff, peakDay: peak.day, luteal, lutealSd, nLut: learned ? luteals.length : 0, sdPeak: PEAK_OV_SD + extra });
+    const S = massSummary(post.mass, peak.day + 5, peak.day + 45, level.q);
+    const next = S.mode;
+    sdNow = post.sd;
+    peakMass = post.mass;
     w = {
       ...w,
       next,
-      nextFrom: next - lHalf,
-      nextTo: next + lHalf,
+      nextFrom: S.from,
+      nextTo: S.to,
       ovulation: peak.day,
       // Standart %80 seviyede ±2 gün (%84), dar seviyede ±1 gün (%58)
       ovulationHalf: (level === RANGE_LEVELS.dar ? 1 : 2) + extra,
@@ -507,7 +569,8 @@ export function predict(periods, today, settings = {}, days = []) {
   if (today < last.s) phase = 'gelecek';
   else if (today <= w.periodEnd) phase = 'regl';
   else if (today <= w.ovulation) phase = 'folikuler';
-  else if (today < w.next) phase = 'luteal';
+  // En olası günün kendisi henüz gecikme değildir. 0.12.0'a kadar o gün "Regl gecikti" yazıyordu.
+  else if (today <= w.next) phase = 'luteal';
   else phase = 'gecikmis';
 
   const lateDays = today >= w.next ? today - w.next : 0;
@@ -517,8 +580,8 @@ export function predict(periods, today, settings = {}, days = []) {
   // En olası gün geçti ve regl başlamadı: güncel tahmin
   let late = null;
   if (today > w.next && !missingSuspected) {
-    // Doruk günle yapılan tahminde kendi takvim hataları geçerli değil, sadece model kullanılır
-    late = lateUpdate(w.next, Math.max(0.8, sdNow), today, level, peak && peak.confirmed ? [] : residuals);
+    // Doruk görüldüyse aynı birleşik dağılım bugünden itibaren yeniden normalleştirilir
+    late = peakMass ? lateFromMass(peakMass, today, level) : lateUpdate(w.next, Math.max(0.8, sdNow), today, level, residuals);
   }
 
   // Sonraki döngüler: her döngü kendi belirsizliğini ekler. k. döngünün sonu için

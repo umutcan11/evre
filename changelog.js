@@ -2,9 +2,20 @@
 // Yeni sürüm: VERSION'ı artır, listenin başına bir kayıt ekle.
 // notify: true olan sürümler bildirimi açık telefonlara bir kez "Evre güncellendi" bildirimi olarak gider.
 
-export const VERSION = '0.12.0';
+export const VERSION = '0.12.1';
 
 export const CHANGES = [
+  {
+    v: '0.12.1',
+    notify: true,
+    title: 'Gecikmiş yumurtlamada doğru tahmin',
+    items: [
+      'Akıntı doruğu geç bir günde görülürse regl tahmini artık doruğu izliyor. 0.12.0 bu durumda regli doruktan birkaç gün sonraya koyabiliyordu.',
+      'En olası günün kendisinde artık “Regl gecikti” yazmıyor.',
+      'Yapışkan akıntı da olası doğurgan günleri başlatıyor.',
+      'Yanlışlıkla onaylanmış çok kısa bir döngü tahmini bozmuyor.',
+    ],
+  },
   {
     v: '0.12.0',
     notify: true,

@@ -58,7 +58,7 @@ function state(s) {
   const hF = s.fertileHighFrom ? dayNum(s.fertileHighFrom) : null;
   const hT = s.fertileHighTo ? dayNum(s.fertileHighTo) : null;
   let phase = null;
-  if (t >= next) phase = 'gecikmis';
+  if (t > next) phase = 'gecikmis';
   else if (day <= pl) phase = 'regl';
   else if (ov !== null) phase = t <= ov ? 'folikuler' : 'luteal';
   const fertile = fF !== null && t >= fF && t <= fT;

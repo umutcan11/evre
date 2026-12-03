@@ -138,10 +138,11 @@ test('doğrulanan doruk gün sonraki regli belirliyor', () => {
   assert.equal(r.stats.ovulationSource, 'akinti');
   assert.equal(r.peak.confirmed, true);
   assert.equal(iso(r.current.ovulation), '2026-12-10');
-  // Doruk + 13 = 23 Ara, takvim 22 Ara. Üç düzenli döngü varken takvim daha güvenilir (sapma 2,0 ve 3,1 gün).
+  // Takvimin beklediği yumurtlama 9 Ara, doruk 10 Ara: uyumlu, ikisi birleşir. En olası 22 Ara.
+  // Aralık sağa 1 gün uzun: olağan dışı döngü payı (%20) sağ kuyruğu kalınlaştırıyor.
   assert.equal(iso(r.current.next), '2026-12-22');
   assert.equal(iso(r.current.nextFrom), '2026-12-20');
-  assert.equal(iso(r.current.nextTo), '2026-12-24');
+  assert.equal(iso(r.current.nextTo), '2026-12-25');
   assert.equal(r.current.ovulationHalf, 2); // doruk yumurtlamaya ±2 gün içinde %84
   assert.equal(iso(r.current.fertileFrom), '2026-12-03'); // doruk - 7, ilk ıslak gün 6 Ara'dan önce
   assert.equal(iso(r.current.fertileTo), '2026-12-13'); // Billings: doruk + 3
@@ -281,8 +282,9 @@ test('olası doruk: hiç yumurta akı yoksa son kremsi gün, sonra 3 kuru gün',
   assert.equal(iso(r.current.ovulation), '2026-12-09');
   assert.equal(r.current.ovulationHalf, 3); // kesin dorukta ±2, olası dorukta 1 gün daha geniş
   assert.equal(iso(r.current.next), '2026-12-22'); // 9 Ara + 13 ve takvim aynı günü veriyor
-  // Birleşik sapma 1,8 gün: %80 aralık ±2
-  assert.equal(r.current.nextTo - r.current.nextFrom, 4);
+  // Kremsi doruk daha belirsiz: aralık 19-25 Ara
+  assert.equal(iso(r.current.nextFrom), '2026-12-19');
+  assert.equal(iso(r.current.nextTo), '2026-12-25');
   assert.equal(iso(r.current.fertileTo), '2026-12-13'); // olası dorukta Billings sınırı 1 gün geç
 });
 
@@ -423,4 +425,55 @@ test('doruk günde yumurtlama aralığı seviyeye göre: standart ±2, dar ±1',
   const days = logs('2026-12-06', [2, 2, 3, 3, 3, 1, 0, 0]);
   assert.equal(predict(periods, D('2026-12-13'), {}, days).current.ovulationHalf, 2);
   assert.equal(predict(periods, D('2026-12-13'), { rangeLevel: 'dar' }, days).current.ovulationHalf, 1);
+});
+
+// ---------- 0.12.1 ----------
+test('yumurtlama gecikince regl tahmini doruğu izliyor, doruktan önceye düşmüyor', () => {
+  const lens = [29, 28, 30, 29, 29, 28, 30, 29, 29, 28, 30, 29, 29, 28];
+  const dates = ['2025-11-01'];
+  for (const l of lens) dates.push(iso(D(dates[dates.length - 1]) + l));
+  const periods = P(...dates);
+  const start = D(dates[dates.length - 1]);
+  for (const pkDay of [16, 22, 25, 28]) {
+    const pk = start + pkDay - 1;
+    const days = logs(iso(pk - 4), [1, 2, 3, 3, 3, 1, 0, 0]);
+    const r = predict(periods, pk + 3, {}, days);
+    assert.equal(r.peak.confirmed, true);
+    assert.ok(r.current.nextFrom >= pk + 7, `doruk ${pkDay}. gün: aralık doruktan ${r.current.nextFrom - pk} gün sonra başlıyor`);
+    if (pkDay >= 25) assert.ok(r.current.next >= pk + 10 && r.current.next <= pk + 15, `doruk ${pkDay}. gün: en olası doruk + ${r.current.next - pk}`);
+    if (pkDay === 16) assert.ok(Math.abs(r.current.next - (start + 29)) <= 1);
+  }
+});
+
+test('doruktan sonra gecikirse güncel tahmin aynı birleşik dağılımdan', () => {
+  const periods = P('2026-09-01', '2026-09-29', '2026-10-27', '2026-11-24');
+  const days = logs('2026-12-06', [2, 2, 3, 3, 3, 1, 0, 0]);
+  const r = predict(periods, D('2026-12-27'), {}, days);
+  assert.ok(r.late);
+  assert.equal(r.late.from, D('2026-12-27'));
+  assert.ok(r.late.mode >= r.late.from && r.late.to >= r.late.mode);
+  assert.ok(r.late.pToday > 0 && r.late.p3 <= 1);
+});
+
+test('en olası günün kendisi gecikme sayılmıyor', () => {
+  const periods = P('2026-01-01', '2026-01-29', '2026-02-26', '2026-03-26', '2026-04-23', '2026-05-21', '2026-06-18');
+  const next = predict(periods, D('2026-06-19')).current.next;
+  assert.equal(predict(periods, next).phase, 'luteal');
+  assert.equal(predict(periods, next).lateDays, 0);
+  assert.equal(predict(periods, next + 1).phase, 'gecikmis');
+});
+
+test('15 günden kısa döngü onaylansa da tahmine girmiyor', () => {
+  const r = predict([{ start: '2026-11-13', end: '2026-11-18', confirmed: true }, { start: '2026-11-18' }, { start: '2026-11-23' }], D('2026-11-25'));
+  assert.equal(r.stats.usedCycles, 0);
+  assert.ok(r.cycleLength >= 21, `döngü ${r.cycleLength} gün`);
+});
+
+test('yapışkan akıntı da olası doğurgan dönemi açıyor (Billings: kuru günlerden sonraki ilk değişim)', () => {
+  const periods = P('2026-01-01', '2026-01-29', '2026-02-26', '2026-03-26', '2026-04-23', '2026-05-21', '2026-06-18');
+  const before = predict(periods, D('2026-06-23'));
+  const r = predict(periods, D('2026-06-23'), {}, logs('2026-06-22', [1]));
+  assert.ok(before.current.fertileFrom > D('2026-06-22'));
+  assert.equal(iso(r.current.fertileFrom), '2026-06-22');
+  assert.equal(r.inFertile, true);
 });

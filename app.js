@@ -497,7 +497,7 @@ function insightsHtml(r, today) {
     cards.push(['t-deniz', 'Doğurgan belirti', 'Kremsi ya da kaygan akıntı, östrojenin yükseldiğini ve doğurgan pencerenin açıldığını gösterir.']);
   }
   const left = c.next - today;
-  if (r.phase !== 'gecikmis' && left >= 1 && left <= 3) {
+  if (r.phase !== 'gecikmis' && left >= 0 && left <= 3) {
     cards.push(['t-kil', 'Regl yaklaşıyor', `En olası gün ${dm(c.next)}, ${rel(c.next, today)}. Aralık ${range(c.nextFrom, c.nextTo)}.`]);
   }
   if (r.phase === 'gecikmis') {
@@ -1437,7 +1437,8 @@ function partnerPhase(s, today) {
   const day = today - start + 1;
   const next = s.next ? toDayNum(s.next) : null;
   let phase = null;
-  if (next !== null && today >= next) phase = 'gecikmis';
+  // En olası günün kendisi gecikme değil (tahmin motoruyla aynı kural)
+  if (next !== null && today > next) phase = 'gecikmis';
   else if (day <= (s.periodLength || 5)) phase = 'regl';
   else if (s.ovulation) phase = today <= toDayNum(s.ovulation) ? 'folikuler' : 'luteal';
   return { day, phase };
