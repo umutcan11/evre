@@ -65,14 +65,17 @@ export function planAlerts(r, opts) {
   }
   if (opts.partner && opts.extras && opts.picks && opts.picks.dogurgan && c.fertileFrom > (r.today ?? -Infinity)) {
     const at = localAt(c.fertileFrom, ALERT_HOUR);
-    const body = opts.name ? `${opts.name} için doğurgan pencere bugün başlıyor.` : 'Partnerinin doğurgan penceresi bugün başlıyor.';
+    // 0.12.0: pencere ihtimali %5'i geçen ilk günde açılır. En yüksek ihtimalli günler de yazılır.
+    const high = c.fertileHighFrom !== null && c.fertileHighFrom !== undefined ? ` En yüksek ihtimal ${dm(c.fertileHighFrom)} ile ${dm(c.fertileHighTo)} arası.` : '';
+    const body = (opts.name ? `${opts.name} için doğurgan olabilecek günler bugün başlıyor.` : 'Partnerinin doğurgan olabileceği günler bugün başlıyor.') + high;
     if (future(at)) out.partner.push({ at, msg: { title: 'Evre', body, url: './' } });
   }
   return out;
 }
 
-export function peakMsg(name, n, probable) {
-  const how = probable ? 'kremsi akıntıya göre, ±2 gün' : 'akıntıyla doğrulandı';
+export function peakMsg(name, n, probable, half) {
+  const h = half || (probable ? 3 : 2);
+  const how = probable ? `kremsi akıntıya göre, ±${h} gün` : `akıntı doruğuna göre, ±${h} gün`;
   return { title: 'Evre', body: `${name ? `${name} için yumurtlama` : 'Partnerinin yumurtlaması'} büyük ihtimalle ${dm(n)} günü oldu (${how}).`, url: './' };
 }
 

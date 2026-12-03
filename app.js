@@ -45,7 +45,7 @@ function rel(n, today) {
 
 const PHASE = { regl: 'Regl dönemi', folikuler: 'Foliküler evre', luteal: 'Luteal evre', gecikmis: 'Regl gecikti', gelecek: 'Kayıt gelecekte' };
 const CONF = { dusuk: 'düşük güven', orta: 'orta güven', yuksek: 'yüksek güven' };
-const DOT = { regl: '#E0725A', folikuler: '#7E74C9', dogurgan: '#5CC5AE', luteal: '#A99CF0', gec: '#F0BE7A' };
+const DOT = { regl: '#E0725A', folikuler: '#7E74C9', dogurgan: '#5CC5AE', olasi: '#3B8B7C', luteal: '#A99CF0', gec: '#F0BE7A' };
 
 // Partner Takvim'i: sahibin paylaştığı geçmiş, aynı görünümlerle ama salt okunur gösterilir.
 // Çizim sırasında state'in veri alanları geçici olarak sahibin verisiyle değiştirilir.
@@ -216,7 +216,10 @@ function phaseOfDay(d, r) {
   const fT = c.fertileTo - c.start + 1;
   if (d > r.cycleLength) return 'gec';
   if (d <= r.periodLength) return 'regl';
-  if (d >= fF && d <= fT) return 'dogurgan';
+  // Eski özetlerde yüksek kademe alanı hiç yok: bütün pencere doğurgan gösterilir
+  if (c.fertileHighFrom === undefined) { if (d >= fF && d <= fT) return 'dogurgan'; }
+  else if (c.fertileHighFrom !== null && d >= c.fertileHighFrom - c.start + 1 && d <= c.fertileHighTo - c.start + 1) return 'dogurgan';
+  if (d >= fF && d <= fT) return 'olasi';
   return d < fF ? 'folikuler' : 'luteal';
 }
 
@@ -297,7 +300,7 @@ function hormoneSvg(r) {
 function hormoneText(r) {
   switch (r.phase) {
     case 'regl': return 'Östrojen ve progesteron en düşük seviyede. Rahim iç zarı dökülüyor. Bu sırada yumurtalıkta yeni bir folikül büyümeye başlar.';
-    case 'folikuler': return r.inFertile
+    case 'folikuler': return (r.fertile ? r.fertile.level === 'yuksek' : r.inFertile)
       ? 'Östrojen zirveye yaklaşıyor. Yumurtlamadan 1–2 gün önce LH ani bir zirve yapar ve yumurtayı serbest bırakır.'
       : 'Östrojen yükseliyor ve bir folikül olgunlaşıyor. Döngü uzunluğundaki farkların çoğu bu evreden gelir.';
     case 'luteal': return 'Yumurtlamadan sonra progesteron yükselir, akıntı azalır ve sabah sıcaklığı biraz artar. Gebelik olmazsa iki hormon da düşer ve regl başlar.';
@@ -321,13 +324,16 @@ function dayMarks(r) {
   for (const d of state.days) if (d.bleeding >= 2) set(toDayNum(d.date), 'm-period');
   if (!r || r.state !== 'tamam') return marks;
   const wins = [r.current, ...r.upcoming];
-  for (const w of wins) {
+  // Regl gecikmişse eski aralık değil, bugünden başlayan güncel tahmin işaretlenir
+  const preds = r.late ? [{ next: r.late.mode, nextFrom: r.late.from, nextTo: r.late.to }, ...r.upcoming] : wins;
+  for (const w of preds) {
     set(w.next, 'm-pred-peak');
     for (let n = w.nextFrom; n <= w.nextTo; n++) set(n, 'm-pred');
   }
   for (const w of wins) {
     set(w.ovulation, 'm-ov');
-    for (let n = w.fertileFrom; n <= w.fertileTo; n++) set(n, 'm-fertile');
+    const hi = (n) => w.fertileHighFrom !== null && n >= w.fertileHighFrom && n <= w.fertileHighTo;
+    for (let n = w.fertileFrom; n <= w.fertileTo; n++) set(n, hi(n) ? 'm-fertile' : 'm-fertile-maybe');
   }
   return marks;
 }
@@ -353,6 +359,15 @@ function lateLines(late, head, today) {
     <span class="xs" style="color:#BDB5E8">Bugün başlama ihtimali ${pct(late.pToday)}, 3 gün içinde ${pct(late.p3)}</span>`;
 }
 
+// Takvime dayanıyorsa bugünün doğurganlık ihtimali yazılır. Akıntıya dayanıyorsa kademe yazılır.
+function fertilePillText(r, today) {
+  const c = r.current;
+  if (r.fertileSign && !(today >= c.fertileFrom && today <= c.fertileTo)) return 'Doğurgan belirti';
+  // Pencere akıntı yüzünden erken açıldıysa takvim ihtimali düşük kalır, o zaman yüzde yazılmaz
+  if (r.fertile && r.fertile.p !== null && r.fertile.p >= 0.05 && !r.fertileSign) return `Doğurganlık ihtimali ${pct(r.fertile.p)}`;
+  return r.fertile && r.fertile.level === 'olasi' ? 'Doğurgan olabilir' : 'Doğurgan günler';
+}
+
 function heroHtml(r, today) {
   if (r.state !== 'tamam') {
     return `<section class="hero">${starsSvg()}
@@ -374,13 +389,14 @@ function heroHtml(r, today) {
   }
   const ovPast = today > c.ovulation + 1;
   const ovLine = r.stats.ovulationSource === 'akinti'
-    ? `Yumurtlama ${dm(c.ovulation)}, akıntıyla doğrulandı`
+    ? `Yumurtlama ${dm(c.ovulation)} ±${c.ovulationHalf} gün, akıntıya göre`
     : r.stats.ovulationSource === 'akinti-olasi'
-      ? `Yumurtlama büyük ihtimalle ${dm(c.ovulation)}, ±2 gün`
+      ? `Yumurtlama ${dm(c.ovulation)} ±${c.ovulationHalf} gün, kremsi akıntıya göre`
       : `Yumurtlama ${ovPast ? 'büyük ihtimalle geçti' : `tahmini ${dm(c.ovulation)}, ±${c.ovulationHalf} gün`}`;
   next += `<span class="hero-ov">${ovLine}</span>`;
   const pills = [];
-  if (r.inFertile) pills.push(`<span class="pill fertile">${r.fertileSign && !(today >= c.fertileFrom && today <= c.fertileTo) ? 'Doğurgan belirti' : 'Doğurgan pencere'}</span>`);
+  const fz = r.fertile || { level: r.inFertile ? 'yuksek' : null, p: null };
+  if (fz.level) pills.push(`<span class="pill fertile${fz.level === 'yuksek' ? '' : ' maybe'}">${fertilePillText(r, today)}</span>`);
   if (r.phase === 'gecikmis' && !r.withinRange) pills.push('<span class="pill late">Beklenen aralığın dışında</span>');
   return `<section class="hero" aria-label="Döngü durumu">${starsSvg()}
     <div class="dial">${dialSvg(r)}</div>
@@ -472,9 +488,9 @@ function insightsHtml(r, today) {
   const c = r.current;
   const todayLog = state.dayIdx.get(fromDayNum(today));
   if (r.peak && r.peak.confirmed && r.stats.ovulationSource === 'akinti') {
-    cards.push(['t-deniz', 'Doruk gün doğrulandı', `Akıntın ${dm(toDayNum(r.peak.date))} günü en kaygan haline ulaştı ve sonra azaldı. Yumurtlama büyük ihtimalle o gün oldu. Sonraki regl tahmini buna göre güncellendi.`]);
+    cards.push(['t-deniz', 'Doruk gün doğrulandı', `Akıntın ${dm(toDayNum(r.peak.date))} günü en kaygan haline ulaştı ve sonra azaldı. Yumurtlama büyük ihtimalle bu günün ±${c.ovulationHalf} gün yakınında oldu. Doğurgan dönem doruktan sonraki 3. günün sonunda kapanır. Sonraki regl tahmini buna göre güncellendi.`]);
   } else if (r.peak && r.peak.confirmed && r.stats.ovulationSource === 'akinti-olasi') {
-    cards.push(['t-deniz', 'Olası doruk gün', `Bu döngüde yumurta akı kıvamı işaretlenmedi. En kaygan akıntı ${dm(toDayNum(r.peak.date))} günü kremsiydi ve sonra azaldı. Yumurtlama büyük ihtimalle o günlerde oldu, ±2 gün. Bazı kadınlarda en doğurgan akıntı yumurta akı gibi görünmez. Kaygan ya da ıslak hissettiren günlerde “Yumurta akı gibi”yi seçmek tahmini daraltır.`]);
+    cards.push(['t-deniz', 'Olası doruk gün', `Bu döngüde yumurta akı kıvamı işaretlenmedi. En kaygan akıntı ${dm(toDayNum(r.peak.date))} günü kremsiydi ve sonra azaldı. Yumurtlama büyük ihtimalle o günlerde oldu, ±${c.ovulationHalf} gün. Bazı kadınlarda en doğurgan akıntı yumurta akı gibi görünmez. Kaygan ya da ıslak hissettiren günlerde “Yumurta akı gibi”yi seçmek tahmini daraltır.`]);
   } else if (todayLog && todayLog.mucus === 3) {
     cards.push(['t-deniz', 'En doğurgan işaret', 'Yumurta akı kıvamı yumurtlamanın çok yakın olduğunu gösterir. Kıvam azaldıktan 3 gün sonra doruk gün doğrulanır.']);
   } else if (r.fertileSign) {
@@ -652,7 +668,10 @@ function viewCalendar(r) {
     rows.push(`${rowOpen(ps[ps.length - 1].start, 'Son regl kaydını düzenle')}<span class="when">${shortStart(ps[ps.length - 1].start, today)}</span><div class="bar"><i style="width:${(r.cycleDay / maxLen) * 100}%;background:repeating-linear-gradient(135deg,var(--lavanta) 0 3px,transparent 3px 7px)"></i></div><span class="len muted" style="font-weight:600">şu an</span>${rowClose}`);
   }
   const btBy = new Map((ok ? r.backtest : []).map((b) => [b.start, b]));
-  const btText = (b) => (b.error === 0 ? 'tahmin tam tuttu' : `regl tahminden ${Math.abs(b.error)} gün ${b.error > 0 ? 'geç' : 'erken'} geldi`);
+  const btText = (b) => {
+    const e = b.shownError ?? b.error;
+    return e === 0 ? 'tahmin tam tuttu' : `regl tahminden ${Math.abs(e)} gün ${e > 0 ? 'geç' : 'erken'} geldi`;
+  };
   cyc.slice().reverse().forEach((c) => {
     const color = c.used ? (c.status === 'ok' ? 'var(--lavanta)' : 'var(--amber)') : '#C9C4DC';
     const b = btBy.get(c.start);
@@ -687,7 +706,7 @@ function viewCalendar(r) {
     <div class="cal-wrap">
       <div class="cal-head"><span>Pt</span><span>Sa</span><span>Ça</span><span>Pe</span><span>Cu</span><span>Ct</span><span>Pz</span></div>
       <div class="cal">${cells.join('')}</div>
-      <div class="legend">${lg('m-period', 'Regl')}${lg('m-pred', 'Regl tahmini')}${lg('m-fertile', 'Doğurgan')}${lg('m-ov', 'Yumurtlama')}<span class="key">Altta nokta: kayıt var</span></div>
+      <div class="legend">${lg('m-period', 'Regl')}${lg('m-pred', 'Regl tahmini')}${lg('m-fertile', 'Doğurgan, yüksek ihtimal')}${lg('m-fertile-maybe', 'Doğurgan olabilir')}${lg('m-ov', 'Yumurtlama')}<span class="key">Altta nokta: kayıt var</span></div>
     </div>
     <p class="xs muted" style="margin-top:-14px;padding:0 6px">${state.readOnly ? 'Bir güne dokunarak o günün kaydını görebilirsin.' : 'Bir güne dokunarak o günün akıntı ve kanama kaydını girebilir, regl başlangıcı ekleyebilirsin.'}</p>
     <section class="section"><div class="row between"><h2>Geçmiş döngüler</h2>${ok && r.stats.usedCycles ? `<span class="xs muted">ortası ${r.cycleLength} gün</span>` : ''}</div>
@@ -1030,7 +1049,7 @@ const closeSheet = () => { state.sheet = null; renderSheet(); };
 async function syncSummary(r) {
   const n = notifyCfg();
   const summary = r.state === 'tamam'
-    ? { start: r.current.start, periodEnd: r.current.periodEnd, next: r.current.next, nextTo: r.current.nextTo, fertileFrom: r.current.fertileFrom, fertileTo: r.current.fertileTo, badge: state.settings.badge || 'gun', detail: !!n.detail }
+    ? { start: r.current.start, periodEnd: r.current.periodEnd, next: r.current.next, nextTo: r.current.nextTo, fertileFrom: r.current.fertileFrom, fertileTo: r.current.fertileTo, fertileHighFrom: r.current.fertileHighFrom, fertileHighTo: r.current.fertileHighTo, badge: state.settings.badge || 'gun', detail: !!n.detail }
     : { badge: state.settings.badge || 'gun', detail: !!n.detail };
   const key = JSON.stringify(summary);
   if (key !== state.lastSummary) {
@@ -1119,7 +1138,7 @@ function shareSummary(r, all) {
   const iso = fromDayNum;
   if (picks.evre) Object.assign(out, { start: iso(c.start), cycleLength: r.cycleLength, periodLength: r.periodLength });
   if (picks.tahmin) Object.assign(out, { next: iso(c.next), nextFrom: iso(c.nextFrom), nextTo: iso(c.nextTo) });
-  if (picks.dogurgan) Object.assign(out, { ovulation: iso(c.ovulation), ovulationHalf: c.ovulationHalf, ovSource: r.stats.ovulationSource, fertileFrom: iso(c.fertileFrom), fertileTo: iso(c.fertileTo) });
+  if (picks.dogurgan) Object.assign(out, { ovulation: iso(c.ovulation), ovulationHalf: c.ovulationHalf, ovSource: r.stats.ovulationSource, fertileFrom: iso(c.fertileFrom), fertileTo: iso(c.fertileTo), fertileHighFrom: c.fertileHighFrom === null ? null : iso(c.fertileHighFrom), fertileHighTo: c.fertileHighTo === null ? null : iso(c.fertileHighTo) });
   if (picks.gunluk) {
     const log = state.dayIdx.get(iso(todayNum()));
     if (log) out.log = { date: log.date, mucus: log.mucus, bleeding: log.bleeding, sym: log.sym };
@@ -1241,7 +1260,7 @@ function addShareEvent(ev) {
 
 function eventMsg(e, r, name) {
   if (e.type === 'peak') {
-    return r.peak && r.peak.confirmed && r.peak.date === e.iso ? peakMsg(name, toDayNum(e.iso), r.peak.probable) : null;
+    return r.peak && r.peak.confirmed && r.peak.date === e.iso ? peakMsg(name, toDayNum(e.iso), r.peak.probable, r.current.ovulationHalf) : null;
   }
   if (e.type === 'sym') {
     const d = state.dayIdx.get(e.iso);
@@ -1424,6 +1443,12 @@ function partnerPhase(s, today) {
   return { day, phase };
 }
 
+// Paylaşılan özetteki yüksek ihtimalli doğurgan günler. Alan hiç yoksa (eski sürüm) undefined döner.
+function highOf(s) {
+  if (!('fertileHighFrom' in s)) return { fertileHighFrom: undefined, fertileHighTo: undefined };
+  return { fertileHighFrom: s.fertileHighFrom ? toDayNum(s.fertileHighFrom) : null, fertileHighTo: s.fertileHighTo ? toDayNum(s.fertileHighTo) : null };
+}
+
 function viewPartnerHome() {
   const today = todayNum();
   const p = state.settings.partner;
@@ -1442,24 +1467,33 @@ function viewPartnerHome() {
     const ov = s.ovulation ? toDayNum(s.ovulation) : start + Math.round(L / 2);
     const fake = {
       state: 'tamam', cycleLength: L, cycleDay: ph.day, periodLength: s.periodLength || 5, phase: ph.phase || 'folikuler',
-      current: { start, ovulation: ov, fertileFrom: s.fertileFrom ? toDayNum(s.fertileFrom) : start + 999, fertileTo: s.fertileTo ? toDayNum(s.fertileTo) : start + 999, next: s.next ? toDayNum(s.next) : start + L },
+      current: { start, ovulation: ov, fertileFrom: s.fertileFrom ? toDayNum(s.fertileFrom) : start + 999, fertileTo: s.fertileTo ? toDayNum(s.fertileTo) : start + 999, ...highOf(s), next: s.next ? toDayNum(s.next) : start + L },
     };
     dial = `<div class="dial">${dialSvg(fake)}</div>`;
   }
   const lines = [];
   if (ph) lines.push(`<span class="hero-day">${ph.day}. gün</span><span class="hero-phase">${ph.phase ? PHASE[ph.phase] : 'Döngünün günü'}</span>`);
   else lines.push(`<span class="hero-day" style="font-size:28px">${name}</span>`);
-  const inFertile = s.fertileFrom && today >= toDayNum(s.fertileFrom) && today <= toDayNum(s.fertileTo);
-  if (inFertile) lines.push('<div class="row" style="justify-content:center;margin-top:4px"><span class="pill fertile">Doğurgan pencere</span></div>');
-  // Geçmiş paylaşılıyorsa gecikme hesabı bugünün tarihiyle burada yapılır (özet eski kalmış olabilir)
+  // Geçmiş paylaşılıyorsa tahmin bugünün tarihiyle burada yapılır (özet eski kalmış olabilir)
   const rp = s.hist ? withOwnerData(() => runPrediction()) : null;
+  const pill = (txt, maybe) => `<div class="row" style="justify-content:center;margin-top:4px"><span class="pill fertile${maybe ? ' maybe' : ''}">${txt}</span></div>`;
+  if (s.fertileFrom && rp && rp.state === 'tamam' && rp.fertile) {
+    // Sahibinin ekranındaki hapın aynısı
+    if (rp.fertile.level) lines.push(pill(fertilePillText(rp, today), rp.fertile.level !== 'yuksek'));
+  } else if (s.fertileFrom && today >= toDayNum(s.fertileFrom) && today <= toDayNum(s.fertileTo)) {
+    // 0.12.0 öncesi özetlerde yüksek kademe yok
+    const hi = highOf(s);
+    const inHigh = hi.fertileHighFrom !== undefined && hi.fertileHighFrom !== null && today >= hi.fertileHighFrom && today <= hi.fertileHighTo;
+    const txt = hi.fertileHighFrom === undefined ? 'Doğurgan pencere' : inHigh ? 'Doğurgan günler' : 'Doğurgan olabilir';
+    lines.push(pill(txt, txt === 'Doğurgan olabilir'));
+  }
   if (rp && rp.state === 'tamam' && rp.late) {
     lines.push(lateLines(rp.late, rp.withinRange ? 'Regl henüz başlamadı' : `Regl <b>${rp.lateDays} gün</b> gecikti`, today));
   } else if (s.nextFrom) {
     const nf = toDayNum(s.nextFrom), nt = toDayNum(s.nextTo), nx = toDayNum(s.next);
     lines.push(today > nt ? `<span class="hero-next">Regl beklenen aralığı geçti</span>` : `<span class="hero-next">Sonraki regl <b>${range(nf, nt)}</b></span><span class="xs" style="color:#BDB5E8">En olası ${dm(nx)}, ${rel(nx, today)}</span>`);
   }
-  if (s.ovulation) lines.push(`<span class="hero-ov">Yumurtlama ${s.ovSource === 'akinti' ? `${dm(toDayNum(s.ovulation))}, akıntıyla doğrulandı` : s.ovSource === 'akinti-olasi' ? `büyük ihtimalle ${dm(toDayNum(s.ovulation))}, ±2 gün` : `tahmini ${dm(toDayNum(s.ovulation))}, ±${s.ovulationHalf || 3} gün`}</span>`);
+  if (s.ovulation) lines.push(`<span class="hero-ov">Yumurtlama ${s.ovSource === 'akinti' ? `${dm(toDayNum(s.ovulation))} ±${s.ovulationHalf || 2} gün, akıntıya göre` : s.ovSource === 'akinti-olasi' ? `${dm(toDayNum(s.ovulation))} ±${s.ovulationHalf || 3} gün, kremsi akıntıya göre` : `tahmini ${dm(toDayNum(s.ovulation))}, ±${s.ovulationHalf || 3} gün`}</span>`);
   const hidden = SHARE_PICKS.filter(([k]) => s.picks && !s.picks[k]).map(([, t]) => t.toLowerCase());
   const log = s.log && s.log.date === fromDayNum(today) ? s.log : null;
   const logCard = log ? `<div class="group" style="padding:14px 18px"><div class="row" style="flex-wrap:wrap;gap:8px"><span class="small" style="font-weight:600">Bugünkü kayıt</span>${typeof log.mucus === 'number' ? `<span class="pill-s t-m">Akıntı: ${MUCUS_LABELS[log.mucus].toLowerCase()}</span>` : ''}${typeof log.bleeding === 'number' ? `<span class="pill-s t-b">Kanama: ${BLEEDING_LABELS[log.bleeding].toLowerCase()}</span>` : ''}${symTags(log.sym, (c, t) => `<span class="pill-s ${c}">${t}</span>`).join('')}</div></div>` : '';
@@ -1912,7 +1946,7 @@ async function onAct(el, ev) {
     case 'whatsnew': openSheet({ type: 'whatsnew', list: CHANGES.slice(0, 3) }); break;
 
     case 'export': {
-      const data = await db.exportAll();
+      const data = await db.exportAll({ secrets: false });
       const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');

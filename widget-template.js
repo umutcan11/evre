@@ -54,11 +54,17 @@ function state(s) {
   const ov = s.ovulation ? dayNum(s.ovulation) : null;
   const fF = s.fertileFrom ? dayNum(s.fertileFrom) : null;
   const fT = s.fertileTo ? dayNum(s.fertileTo) : null;
+  // 0.12.0: yüksek ihtimalli günler ayrıca gelir. Eski özetlerde alan yok, o zaman bütün pencere tek kademe.
+  const hF = s.fertileHighFrom ? dayNum(s.fertileHighFrom) : null;
+  const hT = s.fertileHighTo ? dayNum(s.fertileHighTo) : null;
   let phase = null;
   if (t >= next) phase = 'gecikmis';
   else if (day <= pl) phase = 'regl';
   else if (ov !== null) phase = t <= ov ? 'folikuler' : 'luteal';
-  return { t, start, L, day, pl, next, ov, fF, fT, phase, fertile: fF !== null && t >= fF && t <= fT };
+  const fertile = fF !== null && t >= fF && t <= fT;
+  const high = hF !== null && t >= hF && t <= hT;
+  const fertileText = !fertile ? '' : !('fertileHighFrom' in s) ? 'Doğurgan pencere' : high ? 'Doğurgan günler' : 'Doğurgan olabilir';
+  return { t, start, L, day, pl, next, ov, fF, fT, phase, fertile, fertileText };
 }
 
 function ring(st, size) {
@@ -133,7 +139,7 @@ async function build() {
   if (fam === 'accessoryRectangular') {
     text(w, plain ? `${st.day}. gün` : `${st.day}. gün${phase ? `, ${phase.toLowerCase()}` : ''}`, Font.boldRoundedSystemFont(14), Color.white());
     if (!plain && nextLine) text(w, nextLine, Font.mediumRoundedSystemFont(12), Color.white());
-    if (!plain && st.fertile) text(w, 'Doğurgan pencere', Font.mediumRoundedSystemFont(12), Color.white());
+    if (!plain && st.fertile) text(w, st.fertileText, Font.mediumRoundedSystemFont(12), Color.white());
     return w;
   }
 
@@ -163,7 +169,7 @@ async function build() {
     if (phase) text(col, phase, Font.mediumRoundedSystemFont(14), C.soft);
     col.addSpacer(6);
     if (nextLine) text(col, nextLine, Font.semiboldRoundedSystemFont(14), C.white);
-    if (st.fertile) text(col, 'Doğurgan pencerede', Font.semiboldRoundedSystemFont(13), C.dog);
+    if (st.fertile) text(col, st.fertileText, Font.semiboldRoundedSystemFont(13), C.dog);
     else if (st.ov !== null && st.t <= st.ov) text(col, `Yumurtlama ${dm(st.ov)}`, Font.mediumRoundedSystemFont(13), C.dog);
   }
   return w;

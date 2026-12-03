@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { predict, analyzeCycles, toDayNum, fromDayNum, median, stdev } from '../core.js';
+import { predict, analyzeCycles, toDayNum, fromDayNum, median, stdev, fertileProb, FERTILE_P } from '../core.js';
 
 const P = (...dates) => dates.map((start) => ({ start }));
 const D = toDayNum;
@@ -34,8 +34,16 @@ test('tasarımdaki örnek veri', () => {
   assert.equal(iso(r.current.nextTo), '2026-12-19');
   assert.equal(r.stats.rangeSource, 'model');
   assert.equal(iso(r.current.ovulation), '2026-12-04'); // 17 Ara - 13
-  assert.equal(iso(r.current.fertileFrom), '2026-11-29');
+  // Yumurtlama sapması √(1,62² + 2²) = 2,58 gün, %80 aralık ±3
+  assert.equal(r.current.ovulationHalf, 3);
+  // Doğurgan olma ihtimali %50 ve üstü: 29 Kas - 4 Ara. %5 ve üstü: 25 Kas - 8 Ara.
+  assert.equal(iso(r.current.fertileHighFrom), '2026-11-29');
+  assert.equal(iso(r.current.fertileHighTo), '2026-12-04');
+  assert.equal(iso(r.current.fertileFrom), '2026-11-25');
+  assert.equal(iso(r.current.fertileTo), '2026-12-08');
   assert.equal(r.inFertile, true);
+  assert.equal(r.fertile.level, 'yuksek');
+  assert.equal(r.fertile.p, 0.56);
   assert.equal(r.phase, 'folikuler');
   assert.equal(r.stats.confidence, 'orta'); // 5 döngü, 6 olunca yüksek
 });
@@ -130,9 +138,19 @@ test('doğrulanan doruk gün sonraki regli belirliyor', () => {
   assert.equal(r.stats.ovulationSource, 'akinti');
   assert.equal(r.peak.confirmed, true);
   assert.equal(iso(r.current.ovulation), '2026-12-10');
-  assert.equal(iso(r.current.next), '2026-12-23'); // 10 Ara + 13
-  assert.equal(iso(r.current.fertileFrom), '2026-12-05'); // doruk - 5, ilk ıslak gün 6 Ara'dan önce
+  // Doruk + 13 = 23 Ara, takvim 22 Ara. Üç düzenli döngü varken takvim daha güvenilir (sapma 2,0 ve 3,1 gün).
+  assert.equal(iso(r.current.next), '2026-12-22');
+  assert.equal(iso(r.current.nextFrom), '2026-12-20');
+  assert.equal(iso(r.current.nextTo), '2026-12-24');
+  assert.equal(r.current.ovulationHalf, 2); // doruk yumurtlamaya ±2 gün içinde %84
+  assert.equal(iso(r.current.fertileFrom), '2026-12-03'); // doruk - 7, ilk ıslak gün 6 Ara'dan önce
+  assert.equal(iso(r.current.fertileTo), '2026-12-13'); // Billings: doruk + 3
+  assert.equal(iso(r.current.fertileHighFrom), '2026-12-05');
+  assert.equal(iso(r.current.fertileHighTo), '2026-12-10');
+  assert.equal(r.fertile.level, 'olasi'); // 13 Ara doruk + 3, son doğurgan gün
   assert.equal(r.phase, 'luteal');
+  const r2 = predict(periods, D('2026-12-14'), {}, days);
+  assert.equal(r2.inFertile, false);
 });
 
 test('ölçülen luteal süre 2 döngüden sonra kişisel değer oluyor', () => {
@@ -261,10 +279,11 @@ test('olası doruk: hiç yumurta akı yoksa son kremsi gün, sonra 3 kuru gün',
   assert.equal(r.peak.confirmed, true);
   assert.equal(r.stats.ovulationSource, 'akinti-olasi');
   assert.equal(iso(r.current.ovulation), '2026-12-09');
-  assert.equal(r.current.ovulationHalf, 2);
-  assert.equal(iso(r.current.next), '2026-12-22'); // 9 Ara + 13
-  // Varsayılan luteal sapma 2,5 gün: kesin dorukta ±3, olası dorukta 1 gün daha geniş, ±4
-  assert.equal(r.current.nextTo - r.current.nextFrom, 8);
+  assert.equal(r.current.ovulationHalf, 3); // kesin dorukta ±2, olası dorukta 1 gün daha geniş
+  assert.equal(iso(r.current.next), '2026-12-22'); // 9 Ara + 13 ve takvim aynı günü veriyor
+  // Birleşik sapma 1,8 gün: %80 aralık ±2
+  assert.equal(r.current.nextTo - r.current.nextFrom, 4);
+  assert.equal(iso(r.current.fertileTo), '2026-12-13'); // olası dorukta Billings sınırı 1 gün geç
 });
 
 test('olası doruk: regl sonrası erken kremsi günler sayılmıyor, yumurta akı her zaman önce', () => {
@@ -338,4 +357,70 @@ test('predict: en olası gün geçince güncel tahmin, dar seviye daha kısa ara
   const dar = predict(periods, D('2026-12-02'), { rangeLevel: 'dar' });
   assert.ok(dar.current.nextTo - dar.current.nextFrom < r.current.nextTo - r.current.nextFrom);
   assert.equal(dar.stats.rangeLevel, 'dar');
+});
+
+// ---------- 0.12.0: inceleme bulguları ----------
+test('doğurganlık ihtimali: her yumurtlama 6 doğurgan gün verir, en yüksek gün yumurtlamadan 2-3 gün önce', () => {
+  for (const sd of [1, 2.5, 4]) {
+    let sum = 0;
+    for (let d = -40; d <= 40; d++) sum += fertileProb(d, 0, sd);
+    assert.ok(Math.abs(sum - 6) < 1e-3, `toplam ${sum}`);
+    assert.ok(Math.abs(fertileProb(-2, 0, sd) - fertileProb(-3, 0, sd)) < 1e-6);
+    assert.ok(fertileProb(-2, 0, sd) > fertileProb(0, 0, sd));
+  }
+  assert.ok(FERTILE_P.possible < FERTILE_P.high);
+});
+
+test('doğurgan pencere: olası kademe klasik 6 günü ve yüksek kademeyi kapsıyor, belirsizlikle genişliyor', () => {
+  const regular = predict(P('2026-01-01', '2026-01-29', '2026-02-26', '2026-03-26', '2026-04-23', '2026-05-21', '2026-06-18'), D('2026-06-19'));
+  const irregular = predict(P('2026-01-01', '2026-01-25', '2026-02-27', '2026-03-24', '2026-04-29', '2026-05-24', '2026-06-27'), D('2026-06-28'));
+  for (const r of [regular, irregular]) {
+    const c = r.current;
+    assert.ok(c.fertileFrom <= c.ovulation - 5 && c.fertileTo >= c.ovulation);
+    if (c.fertileHighFrom !== null) assert.ok(c.fertileFrom <= c.fertileHighFrom && c.fertileHighTo <= c.fertileTo);
+  }
+  const len = (c) => c.fertileTo - c.fertileFrom;
+  assert.ok(len(irregular.current) > len(regular.current));
+});
+
+test('az veride unutulan regl: 28 ve 57 günlük döngüde uzun olan tahmine girmiyor', () => {
+  const r = predict(P('2026-01-01', '2026-01-29', '2026-03-27'), D('2026-04-05'));
+  assert.deepEqual(r.cycles.map((c) => c.status), ['ok', 'olasi_eksik']);
+  assert.equal(r.stats.usedCycles, 1);
+  // İki normal döngü (21 ve 36 gün) birbirinin 1,8 katı olmadığı için ikisi de kabul
+  const r2 = analyzeCycles(P('2026-01-01', '2026-01-22', '2026-02-27'));
+  assert.deepEqual(r2.cycles.map((c) => c.status), ['ok', 'ok']);
+});
+
+test('tahmin isabeti ekranda o gün gösterilen aralıkla ölçülüyor', () => {
+  const lens = [28, 29, 28, 30, 28, 27, 29, 28, 31, 28, 29, 28, 27, 29, 30, 28];
+  const dates = ['2025-01-01'];
+  for (const l of lens) dates.push(iso(D(dates[dates.length - 1]) + l));
+  const periods = P(...dates);
+  const r = predict(periods, D(dates[dates.length - 1]) + 3);
+  assert.ok(r.backtest.length >= 10);
+  // Her geçmiş tahmin, o günkü veriyle uygulamanın gerçekten gösterdiği aralığa eşit
+  for (const b of r.backtest) {
+    const j = dates.indexOf(b.start);
+    const then = predict(periods.slice(0, j + 1), D(b.start));
+    assert.equal(b.shownNext, then.current.next, b.start);
+    assert.equal(b.shownFrom, then.current.nextFrom, b.start);
+    assert.equal(b.shownTo, then.current.nextTo, b.start);
+  }
+  const last8 = r.backtest.slice(-8);
+  assert.equal(r.stats.backtest.hits, last8.filter((b) => b.shownHit).length);
+});
+
+test('gelecek döngülerin aralığı her döngüde genişliyor', () => {
+  const r = predict(P('2026-01-01', '2026-01-29', '2026-02-26', '2026-03-26', '2026-04-23', '2026-05-21', '2026-06-18'), D('2026-06-19'));
+  const widths = [r.current, ...r.upcoming].map((w) => w.nextTo - w.nextFrom);
+  for (let k = 1; k < widths.length; k++) assert.ok(widths[k] >= widths[k - 1], widths.join(','));
+  assert.ok(widths[3] > widths[0]);
+});
+
+test('doruk günde yumurtlama aralığı seviyeye göre: standart ±2, dar ±1', () => {
+  const periods = P('2026-09-01', '2026-09-29', '2026-10-27', '2026-11-24');
+  const days = logs('2026-12-06', [2, 2, 3, 3, 3, 1, 0, 0]);
+  assert.equal(predict(periods, D('2026-12-13'), {}, days).current.ovulationHalf, 2);
+  assert.equal(predict(periods, D('2026-12-13'), { rangeLevel: 'dar' }, days).current.ovulationHalf, 1);
 });

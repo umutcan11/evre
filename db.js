@@ -8,6 +8,30 @@
 //   settings 'main' -> ayarlar, 'summary' -> service worker için tahmin özeti
 import { SYMPTOM_KEYS } from './core.js';
 
+// Yedekteki ayarlar.
+// Bildirim kimlikleri ve yedek kodu cihaza özeldir, hiçbir yedeğe girmez.
+// Paylaşım, widget ve partner kanallarının anahtarları indirilen dosyaya girmez. Dosya şifresizdir ve
+// başkasına gönderilebilir. Anahtarı alan kişi paylaşılan özeti okuyabilir, senin adına yazabilir.
+// Bulut yedeği yedek koduyla şifrelendiği için anahtarları taşır: yeni telefona geçince paylaşım sürer.
+export const DEVICE_KEYS = ['notify', 'cloud'];
+export const SECRET_KEYS = ['share', 'widget', 'partner'];
+export function backupSettings(settings, { secrets = true } = {}) {
+  const out = {};
+  for (const [k, v] of Object.entries(settings || {})) {
+    if (DEVICE_KEYS.includes(k) || (!secrets && SECRET_KEYS.includes(k))) continue;
+    out[k] = v;
+  }
+  return out;
+}
+// Geri yüklerken cihaza özel alanlar korunur. Dosyada anahtar yoksa bu cihazdaki paylaşım silinmez.
+export function restoredSettings(current, incoming) {
+  const clean = backupSettings(incoming && typeof incoming === 'object' ? incoming : {});
+  const out = { ...clean, onboarded: true };
+  for (const k of DEVICE_KEYS) out[k] = current ? current[k] : undefined;
+  for (const k of SECRET_KEYS) if (!(k in clean) && current && k in current) out[k] = current[k];
+  return out;
+}
+
 const DB_NAME = 'evre';
 const DB_VERSION = 2;
 
@@ -82,12 +106,10 @@ export const db = {
   saveSettings: (v) => tx('settings', 'readwrite', (t) => wrap(t.objectStore('settings').put(v, 'main'))),
   saveSummary: (v) => tx('settings', 'readwrite', (t) => wrap(t.objectStore('settings').put(v, 'summary'))),
 
-  async exportAll() {
+  // secrets: false indirilen dosya için. Paylaşım anahtarları dışarıda kalır.
+  async exportAll(opts = {}) {
     const [periods, days, settings] = await Promise.all([this.periods(), this.days(), this.settings()]);
-    // Bildirim kimlikleri cihaza özeldir, yedeğe girmez.
-    // Bildirim kimlikleri ve yedek kodu cihaza özeldir, yedeğe girmez.
-    const { notify, cloud, ...rest } = settings;
-    return { app: 'evre', version: 2, exportedAt: new Date().toISOString(), periods, days, settings: rest };
+    return { app: 'evre', version: 2, exportedAt: new Date().toISOString(), periods, days, settings: backupSettings(settings, opts) };
   },
 
   async importAll(data) {
@@ -119,9 +141,7 @@ export const db = {
       days.forEach((d) => ds.put(d));
     });
     const current = await this.settings();
-    const incoming = data.settings && typeof data.settings === 'object' ? data.settings : {};
-    const { notify: _n, cloud: _c, ...clean } = incoming;
-    await this.saveSettings({ ...clean, notify: current.notify, cloud: current.cloud, onboarded: true });
+    await this.saveSettings(restoredSettings(current, data.settings));
     return periods.length;
   },
 

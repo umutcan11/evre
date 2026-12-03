@@ -2,9 +2,21 @@
 // Yeni sürüm: VERSION'ı artır, listenin başına bir kayıt ekle.
 // notify: true olan sürümler bildirimi açık telefonlara bir kez "Evre güncellendi" bildirimi olarak gider.
 
-export const VERSION = '0.11.0';
+export const VERSION = '0.12.0';
 
 export const CHANGES = [
+  {
+    v: '0.12.0',
+    notify: true,
+    title: 'Daha doğru doğurgan günler',
+    items: [
+      'Doğurgan günler iki kademeli: yüksek ihtimal ve olası. Tahminin belirsizliği hesaba katılıyor. Eski 7 günlük pencere doğurgan günlerin üçte birine kadarını dışarıda bırakıyordu.',
+      'Ana ekranda bugünün doğurganlık ihtimali yazıyor.',
+      'Akıntı doruğu görülünce doğurgan dönem doruktan sonraki 3. günün sonunda kapanıyor. Regl tahmini doruğu ve takvimi birlikte kullanıyor.',
+      '“Tahmin isabeti” artık o gün ekranda gördüğün aralıkla ölçülüyor. Regl gecikince takvimde güncel tahmin işaretleniyor.',
+      'İndirilen yedek dosyasında paylaşım anahtarları yer almıyor.',
+    ],
+  },
   {
     v: '0.11.0',
     notify: true,

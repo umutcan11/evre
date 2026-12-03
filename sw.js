@@ -4,7 +4,7 @@
 //    Ne yazılacağına burada, telefondaki veriye bakarak karar verilir.
 // Yeni sürüm yayınlarken VERSION'ı artır.
 
-const VERSION = 'evre-v0.11.0';
+const VERSION = 'evre-v0.12.0';
 const APP_FILES = [
   './', './index.html', './styles.css', './app.js', './core.js', './db.js', './notify.js', './config.js', './changelog.js', './cloud.js', './biz.js', './seal.js', './alerts.js', './widget-template.js',
   './manifest.webmanifest', './icons/evre-180.png', './icons/evre-192.png', './icons/evre-512.png',
@@ -77,7 +77,8 @@ function statusLine(s, t) {
   const left = s.next - t;
   if (left <= 3) return left === 1 ? 'Regl yarın bekleniyor.' : `Regl ${left} gün içinde bekleniyor.`;
   if (t <= s.periodEnd) return `${day}. gün, regl dönemi.`;
-  if (t >= s.fertileFrom && t <= s.fertileTo) return `${day}. gün, doğurgan pencere.`;
+  if (typeof s.fertileHighFrom === 'number' && t >= s.fertileHighFrom && t <= s.fertileHighTo) return `${day}. gün, doğurgan günler.`;
+  if (t >= s.fertileFrom && t <= s.fertileTo) return s.fertileHighFrom === undefined ? `${day}. gün, doğurgan pencere.` : `${day}. gün, doğurgan olabilir.`;
   return `${day}. gün.`;
 }
 

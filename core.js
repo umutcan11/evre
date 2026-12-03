@@ -9,13 +9,16 @@ export const DAY_MS = 86400000;
 //   Kullanıcı kendi tipik döngüsünü girdiyse (cyclePrior) o kullanılır. Veri geldikçe etkisi azalır (aşağıda lengthModel).
 // periodLength 5: kullanıcı regl bitişini girmediyse.
 // lutealLength 13: yumurtlamadan sonraki regle kadar geçen süre. Bull ve ark. (2019, 612 bin döngü) ortalaması 12,4 gün.
-// lutealSd 2.5: aynı çalışmada %95 aralık 7-17 gün. Yumurtlama belirsizliğine eklenir.
+// lutealSd 2: yumurtlama belirsizliğine eklenen luteal sapma. Henry ve ark. (2024, 53 kadın, 676 döngü) toplam
+//   luteal varyansı 4,3 gün², sapma 2,1 gün. Kişi içi luteal oynamanın bir kısmı zaten döngü uzunluğunun sapmasında
+//   olduğu için gereken ek bundan küçüktür. Simülasyonda 2,5 ile yumurtlama aralığı %85-98 kapsıyordu (hedef %80),
+//   2 ile %82-95. 0.11.0'a kadar 2,5 idi (Bull 2019, %95 aralık 7-17 gün).
 // maxCycles 6: tahminde kullanılan son geçerli döngü sayısı. Eski döngüler bugünkü durumu temsil etmeyebilir.
 export const DEFAULTS = Object.freeze({
   cycleLength: 29,
   periodLength: 5,
   lutealLength: 13,
-  lutealSd: 2.5,
+  lutealSd: 2,
   maxCycles: 6,
 });
 
@@ -94,10 +97,14 @@ export function analyzeCycles(periods) {
   const ref = plausible.length >= 3 ? median(plausible) : null;
   const spread = ref !== null ? mad(plausible) : null;
   const tol = ref !== null ? Math.max(7, 3 * spread) : null;
+  // 3 döngüden az veride ortanca güvenilmez. Kısa döngü (21-38 gün aralığına çekilerek) ölçü alınır.
+  // Ondan 1,8 kat ve en az 45 gün uzun bir döngü büyük ihtimalle unutulmuş bir regldir (28 + 29 = 57 gibi).
+  // 0.11.0'a kadar bu durumda her döngü kabul ediliyordu. 28 ve 57 günlük iki döngü ±10 günlük aralık veriyordu.
+  const fewRef = ref === null && plausible.length ? clamp(Math.min(...plausible), 21, 38) : null;
 
   for (const c of cycles) {
     if (c.length < 15) c.status = 'cok_kisa';
-    else if (ref === null) c.status = c.length > 90 ? 'aykiri' : 'ok';
+    else if (ref === null) c.status = c.length > 90 ? 'aykiri' : c.length >= Math.max(45, 1.8 * fewRef) ? 'olasi_eksik' : 'ok';
     else if (Math.abs(c.length - ref) <= tol) c.status = 'ok';
     else if (c.length >= 1.7 * ref) c.status = 'olasi_eksik';
     else c.status = 'aykiri';
@@ -203,6 +210,19 @@ export function biasOf(errors) {
   return { shift, same: k, cycles: e.length, p };
 }
 
+// Her geçmiş tahmin için o gün ekranda gösterilen tahmini yeniden kurar: o tarihe kadar sonucu belli olmuş
+// olgun hatalarla aynı kayma ve aralık hesabı. Böylece isabet ve sapma kullanıcının gördüğüyle ölçülür.
+function withShown(bt, level) {
+  return bt.map((b, i) => {
+    const prior = bt.slice(0, i).filter((x) => x.cyclesBefore >= 3).slice(-CONFORMAL_WINDOW);
+    const bi = biasOf(prior.map((x) => x.error));
+    const shift = bi ? bi.shift : 0;
+    const next = b.predicted + shift;
+    const h = prior.length >= CONFORMAL_MIN ? conformalHalf(prior.map((x) => x.error - shift), level.q) : (b.to - b.from) / 2;
+    return { ...b, shownNext: next, shownFrom: next - h, shownTo: next + h, shownError: b.actual - next, shownHit: b.actual >= next - h && b.actual <= next + h };
+  });
+}
+
 // ---------- gecikince güncel tahmin ----------
 // "En olası gün" geçtiyse ve regl başlamadıysa, başlangıç günü dağılımı bugünden öncesi kesilerek
 // yeniden normalleştirilir (koşullu olasılık).
@@ -254,11 +274,36 @@ function confidenceLabel(n, sd) {
   return 'dusuk';
 }
 
+// ---------- doğurgan günler ----------
+// Wilcox ve ark. (1995): gebelikler sadece yumurtlamadan önceki 5 gün ile yumurtlama günündeki ilişkiden oldu.
+// Takvimle yumurtlama günü kesin bilinmez, bir dağılımdır: N(μ, σ).
+//   μ = sonraki regl tahmini − luteal süre
+//   σ² = (sonraki regl tahmininin belirsizliği)² + (luteal sürenin belirsizliği)²
+// Bir günün doğurgan olma ihtimali, yumurtlamanın o gün ile 5 gün sonrası arasına düşme ihtimalidir:
+//   P(d) = Φ((d + 5,5 − μ)/σ) − Φ((d − 0,5 − μ)/σ)
+// İki kademe gösterilir: ihtimal %50 ve üstü "yüksek", %5 ve üstü "olası".
+// 0.11.0'a kadar pencere hep 7 gündü (yumurtlama −5 … +1). Belirsizlik hesaba katılmadığı için simülasyonda
+// gerçek doğurgan günlerin %22-48'i pencerenin dışında kalıyordu. Yeni pencerede %0,2-2,4 (README'deki tablo).
+export const FERTILE_P = Object.freeze({ high: 0.5, possible: 0.05 });
+export function fertileProb(d, mu, sd) {
+  return normCdf((d + 5.5 - mu) / sd) - normCdf((d - 0.5 - mu) / sd);
+}
+function fertileSpan(mu, sd, p) {
+  let from = null, to = null;
+  for (let d = Math.floor(mu - 6 - 5 * sd); d <= Math.ceil(mu + 1 + 5 * sd); d++) {
+    if (fertileProb(d, mu, sd) >= p) { if (from === null) from = d; to = d; }
+  }
+  return from === null ? null : { from, to };
+}
+
 // Bir döngü başlangıcından itibaren o döngünün tahmini takvimi.
-function cycleWindow(startNum, length, half, cfg, periodLen) {
+// half: regl aralığının yarı genişliği (seçili seviyede), sdNext: sonraki regl tahmininin standart sapması.
+function cycleWindow(startNum, length, half, cfg, periodLen, sdNext, z) {
   const next = startNum + length;
   const ov = next - cfg.lutealLength;
-  const ovHalf = Math.round(Math.sqrt(half * half + cfg.lutealSd * cfg.lutealSd));
+  const sdOv = Math.hypot(sdNext, cfg.lutealSd);
+  const hi = fertileSpan(ov, sdOv, FERTILE_P.high);
+  const lo = fertileSpan(ov, sdOv, FERTILE_P.possible) || { from: ov - 5, to: ov };
   return {
     start: startNum,
     periodEnd: startNum + periodLen - 1,
@@ -266,10 +311,14 @@ function cycleWindow(startNum, length, half, cfg, periodLen) {
     nextFrom: next - half,
     nextTo: next + half,
     ovulation: ov,
-    ovulationHalf: ovHalf,
-    // Sperm 5 güne kadar, yumurta yaklaşık 1 gün yaşar (Wilcox ve ark. 1995).
-    fertileFrom: ov - 5,
-    fertileTo: ov + 1,
+    // 0.11.0'a kadar √(yarı genişlik² + luteal sapma²) idi: aralık ile standart sapma toplanıyordu.
+    ovulationHalf: halfFor(sdOv, z),
+    ovulationSd: sdOv,
+    fertileFrom: lo.from,
+    fertileTo: lo.to,
+    // Hiçbir günün ihtimali %50'ye ulaşmıyorsa (çok düzensiz döngü) yüksek kademe boştur
+    fertileHighFrom: hi ? hi.from : null,
+    fertileHighTo: hi ? hi.to : null,
   };
 }
 
@@ -297,6 +346,9 @@ export function dayMap(days) {
 // Regl sonrasındaki erken kremsi günler yanıltmasın diye olası doruk en erken döngünün 9. günü olabilir
 // (Bull 2019: folikül evresi %95 aralığı 10-30 gün).
 const PROBABLE_MIN_DAY = 9;
+// Doruk ile yumurtlama arasındaki farkın standart sapması. ±1 gün %58 ve ±2 gün %84 oranlarına
+// uyan normal dağılımın sapması yaklaşık 1,8 gün.
+const PEAK_OV_SD = 1.8;
 export function findPeak(map, from, to) {
   const scan = (level, minDay) => {
     let day = null;
@@ -374,20 +426,25 @@ export function predict(periods, today, settings = {}, days = []) {
       sdEff = (conformalHalf(errs, 0.8) + 0.5) / 1.2816;
       rangeSource = 'gecmis';
     }
+    bt = withShown(bt, level);
   }
+  // İsabet, o gün ekranda gerçekten gösterilen tahminle ölçülür (shown*). 0.11.0'a kadar kalibrasyonsuz
+  // model aralığıyla ölçülüyordu. Düzenli döngüde ekranda %98 yazarken gösterilen aralıkların isabeti %87'ydi.
   const recentBt = bt.slice(-8);
   const btStats = recentBt.length ? {
     m: recentBt.length,
-    mae: recentBt.reduce((a, b) => a + Math.abs(b.error), 0) / recentBt.length,
-    bias: recentBt.reduce((a, b) => a + b.error, 0) / recentBt.length,
-    hits: recentBt.filter((b) => b.inRange).length,
+    mae: recentBt.reduce((a, b) => a + Math.abs(b.shownError ?? b.error), 0) / recentBt.length,
+    bias: recentBt.reduce((a, b) => a + (b.shownError ?? b.error), 0) / recentBt.length,
+    hits: recentBt.filter((b) => b.shownHit ?? b.inRange).length,
   } : null;
 
   const ended = ps.filter((p) => p.e !== null && p.e >= p.s).map((p) => p.e - p.s + 1);
   const periodLen = ended.length ? Math.round(median(ended)) : cfg.periodLength;
 
   const last = ps[ps.length - 1];
-  let w = cycleWindow(last.s, length, half, lcfg, periodLen);
+  let w = cycleWindow(last.s, length, half, lcfg, periodLen, sdEff, level.z);
+  // Sonraki regl tahmininin standart sapması (doruk gün görülürse daralır)
+  let sdNow = sdEff;
   let confidence = confidenceLabel(n, sd);
   let ovulationSource = 'takvim';
   let ovulationConfidence = 'dusuk';
@@ -401,19 +458,35 @@ export function predict(periods, today, settings = {}, days = []) {
   }
 
   if (peak && peak.confirmed) {
-    // Sinyal sıralaması: doğrulanmış doruk gün takvim tahmininin yerine geçer.
+    // Doruk gün yumurtlamaya yakındır ama aynı gün değildir. LH ölçümüyle karşılaştırmada doruk, yumurtlamaya
+    // ±1 gün içinde %58, ±2 gün içinde %84 oranında denk geliyor. Olası doruk (kremsi) 1 gün daha belirsiz sayılır.
     const extra = peak.probable ? 1 : 0;
-    const lHalf = clamp(Math.round(lutealSd), 1, 3) + extra;
-    const next = peak.day + luteal;
+    // Doruğa göre tahminin sapması: luteal süre + doruk-yumurtlama farkı. Luteal 3+ döngüde ölçüldüyse
+    // ölçülen sapma bu farkı zaten içerir.
+    const sdPk = (learned && luteals.length >= 3
+      ? lutealSd * Math.sqrt(1 + 1 / luteals.length)
+      : Math.hypot(lutealSd, PEAK_OV_SD)) + extra;
+    // Takvim tahmini atılmaz. İki tahmin güvenilirlikleriyle ağırlıklandırılır (ters varyans).
+    // 0.11.0'a kadar doruk bulununca takvim yok sayılıyordu ve aralık %80 yerine %63-68 tutuyordu.
+    const wPk = 1 / sdPk ** 2, wCal = 1 / sdEff ** 2;
+    const next = Math.round(((peak.day + luteal) * wPk + w.next * wCal) / (wPk + wCal));
+    sdNow = 1 / Math.sqrt(wPk + wCal);
+    const lHalf = halfFor(sdNow, level.z);
     w = {
       ...w,
       next,
       nextFrom: next - lHalf,
       nextTo: next + lHalf,
       ovulation: peak.day,
-      ovulationHalf: 1 + extra,
-      fertileFrom: Math.min(peak.day - 5, firstWet ?? Infinity),
-      fertileTo: peak.day + 1,
+      // Standart %80 seviyede ±2 gün (%84), dar seviyede ±1 gün (%58)
+      ovulationHalf: (level === RANGE_LEVELS.dar ? 1 : 2) + extra,
+      ovulationSd: PEAK_OV_SD + extra,
+      // Billings: doğurgan dönem akıntı değişince açılır, doruktan sonraki 3. günün sonunda kapanır.
+      // Doruk yumurtlamadan 2 gün sonra da olabildiği için pencere 7 gün geriye uzanır.
+      fertileFrom: Math.min(peak.day - 7, firstWet ?? Infinity),
+      fertileTo: peak.day + 3 + extra,
+      fertileHighFrom: peak.day - 5,
+      fertileHighTo: peak.day,
     };
     ovulationSource = peak.probable ? 'akinti-olasi' : 'akinti';
     ovulationConfidence = peak.probable ? 'dusuk' : 'orta';
@@ -444,17 +517,27 @@ export function predict(periods, today, settings = {}, days = []) {
   // En olası gün geçti ve regl başlamadı: güncel tahmin
   let late = null;
   if (today > w.next && !missingSuspected) {
-    const sdNow = peak && peak.confirmed ? (w.nextTo - w.next + 0.5) / 1.2816 : sdEff;
     // Doruk günle yapılan tahminde kendi takvim hataları geçerli değil, sadece model kullanılır
     late = lateUpdate(w.next, Math.max(0.8, sdNow), today, level, peak && peak.confirmed ? [] : residuals);
   }
 
+  // Sonraki döngüler: her döngü kendi belirsizliğini ekler. k. döngünün sonu için
+  // σ² = σ(şimdiki)² + (k + 1)·σ(döngü)². 0.11.0'a kadar ilk gelecek döngü şimdikiyle aynı genişlikteydi.
   const upcoming = [];
   let s = late ? late.mode : w.next;
   for (let k = 0; k < 3; k++) {
-    upcoming.push(cycleWindow(s, length, half + k, lcfg, periodLen));
+    const sdK = Math.sqrt(sdNow ** 2 + (k + 1) * sdEff ** 2);
+    upcoming.push(cycleWindow(s, length, halfFor(sdK, level.z), lcfg, periodLen, sdK, level.z));
     s += length;
   }
+
+  // Bugün doğurgan mı: yüksek, olası ya da değil. Takvime dayanıyorsa ihtimali de verilir.
+  const inHigh = w.fertileHighFrom !== null && today >= w.fertileHighFrom && today <= w.fertileHighTo;
+  const inWindow = today >= w.fertileFrom && today <= w.fertileTo;
+  const fertile = {
+    level: inHigh || (todayLog && todayLog.mucus === 3 && !(peak && peak.confirmed)) ? 'yuksek' : inWindow || fertileSign ? 'olasi' : null,
+    p: peak && peak.confirmed ? null : Math.round(100 * fertileProb(today, w.ovulation, w.ovulationSd)) / 100,
+  };
 
   return {
     state: 'tamam',
@@ -463,7 +546,8 @@ export function predict(periods, today, settings = {}, days = []) {
     cycleLength: length,
     periodLength: periodLen,
     phase,
-    inFertile: (today >= w.fertileFrom && today <= w.fertileTo) || !!fertileSign,
+    inFertile: fertile.level !== null,
+    fertile,
     fertileSign: !!fertileSign,
     lateDays,
     withinRange: today <= w.nextTo,

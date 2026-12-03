@@ -93,7 +93,7 @@ test('doğurgan pencere başlangıcı sadece onaylı genişletilmiş paylaşımd
   const f = ext.find((x) => /doğurgan/.test(x.msg.body));
   assert.equal(f.at, localAt(r.current.fertileFrom, 10));
   assert.equal(planAlerts(r, { ...base, extras: true, picks: { tahmin: true, dogurgan: false } }).partner.length, 2);
-  assert.match(peakMsg('Ada', toDayNum('2026-12-04'), false).body, /Ada için yumurtlama büyük ihtimalle 4 Aralık günü oldu \(akıntıyla doğrulandı\)/);
+  assert.match(peakMsg('Ada', toDayNum('2026-12-04'), false).body, /Ada için yumurtlama büyük ihtimalle 4 Aralık günü oldu \(akıntı doruğuna göre, ±2 gün\)/);
   assert.equal(symMsg('Ada', 'Kramp').body, 'Ada: bugün şiddetli kramp.');
   assert.equal(symMsg('', 'İştah artışı').body, 'Partnerin bugün şiddetli iştah artışı işaretledi.');
 });
