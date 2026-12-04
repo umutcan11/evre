@@ -7,7 +7,7 @@
 // Aynı anahtar iki farklı şifrede kullanılmasın diye AES anahtarı SHA-256("evre-uyari:" + anahtar) ile türetilir.
 // sw.js'deki openAlert bunun tersini yapar.
 
-import { DAY_MS } from './core.js';
+import { DAY_MS, MUCUS_LABELS, BLEEDING_LABELS, SYMPTOMS, SEVERITY_LABELS } from './core.js';
 
 const b64u = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const fromB64u = (s) => {
@@ -85,4 +85,53 @@ export function symMsg(name, label) {
 
 export function startedMsg(name) {
   return { title: 'Evre', body: name ? `${name} için regl başladı.` : 'Partnerinin regli başladı.', url: './' };
+}
+
+// ---------- kayıt bildirimleri (0.13.0) ----------
+// Sahibi bir gün kaydı ya da regl kaydı girince partnere birkaç dakika sonra ne girildiği yazılır.
+// Art arda dokunuşlar tek bildirimde toplanır. Bu sürede eski haline dönerse hiç gitmez.
+
+const lower = (s) => s.toLocaleLowerCase('tr-TR');
+const dayWord = (n, today) => (n === today ? 'bugünün' : n === today - 1 ? 'dünün' : `${dm(n)} gününün`);
+
+// Kaydın karşılaştırılabilir hali (sıra farkı değişiklik sayılmasın)
+export function logKey(d) {
+  if (!d) return '';
+  const o = {};
+  if (typeof d.mucus === 'number') o.m = d.mucus;
+  if (typeof d.bleeding === 'number') o.b = d.bleeding;
+  if (d.sym) o.s = Object.keys(d.sym).sort().map((k) => `${k}${d.sym[k]}`).join(',');
+  return JSON.stringify(o);
+}
+
+export function logText(d) {
+  const parts = [];
+  if (d && typeof d.bleeding === 'number') parts.push(`kanama ${lower(BLEEDING_LABELS[d.bleeding])}`);
+  if (d && typeof d.mucus === 'number') parts.push(`akıntı ${lower(MUCUS_LABELS[d.mucus])}`);
+  if (d && d.sym) {
+    const ks = Object.keys(d.sym);
+    if (!ks.length) parts.push('belirti yok');
+    for (const k of ks) {
+      const label = (SYMPTOMS.find(([x]) => x === k) || [])[1];
+      if (label) parts.push(`${lower(label)} ${lower(SEVERITY_LABELS[d.sym[k]] || '')}`.trim());
+    }
+  }
+  return parts.join(', ');
+}
+
+export function logMsg(name, n, today, d) {
+  const who = name || 'Partnerin';
+  const text = logText(d);
+  const body = text ? `${who} ${dayWord(n, today)} kaydını girdi: ${text}.` : `${who} ${dayWord(n, today)} kaydını temizledi.`;
+  return { title: 'Evre', body: body.slice(0, 200), url: './' };
+}
+
+// what: start (geçmişe eklenen başlangıç), end, edit, delete
+export function periodMsg(name, what, start, end) {
+  const who = name || 'Partnerin';
+  const body = what === 'end' ? `${who} reglinin ${dm(end)} günü bittiğini girdi.`
+    : what === 'delete' ? `${who} ${dm(start)} tarihli regl kaydını sildi.`
+      : what === 'start' ? `${who} ${dm(start)} için regl başlangıcı girdi.`
+        : `${who} ${dm(start)} tarihli regl kaydını düzeltti.`;
+  return { title: 'Evre', body, url: './' };
 }

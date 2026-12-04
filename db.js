@@ -160,3 +160,33 @@ export const db = {
     return false;
   },
 };
+
+// ---------- gelen bildirimler (0.13.0) ----------
+// Service worker gösterdiği her bildirimi buraya yazar (sw.js recordInbox). Uygulama sadece okur ve temizler.
+// Ayrı veritabanı: ana veritabanının sürüm yükseltmesine bağlı değil, yedeğe girmez.
+const INBOX_DB = 'evre-inbox';
+function openInbox() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(INBOX_DB, 1);
+    req.onupgradeneeded = () => { if (!req.result.objectStoreNames.contains('items')) req.result.createObjectStore('items', { keyPath: 'id', autoIncrement: true }); };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+export const inbox = {
+  async list() {
+    try {
+      const d = await openInbox();
+      return await new Promise((resolve) => {
+        const g = d.transaction('items', 'readonly').objectStore('items').getAll();
+        g.onsuccess = () => { d.close(); resolve((g.result || []).sort((a, b) => b.at - a.at)); };
+        g.onerror = () => { d.close(); resolve([]); };
+      });
+    } catch { return []; }
+  },
+  async clear() {
+    const d = await openInbox();
+    await new Promise((resolve) => { const t = d.transaction('items', 'readwrite'); t.objectStore('items').clear(); t.oncomplete = resolve; t.onerror = resolve; });
+    d.close();
+  },
+};

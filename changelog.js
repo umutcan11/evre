@@ -2,9 +2,19 @@
 // Yeni sürüm: VERSION'ı artır, listenin başına bir kayıt ekle.
 // notify: true olan sürümler bildirimi açık telefonlara bir kez "Evre güncellendi" bildirimi olarak gider.
 
-export const VERSION = '0.12.1';
+export const VERSION = '0.13.0';
 
 export const CHANGES = [
+  {
+    v: '0.13.0',
+    notify: true,
+    title: 'Kayıt bildirimleri ve bildirim paneli',
+    items: [
+      'Paylaşım açıkken her gün kaydı ve regl kaydı partnere bildirim olarak gider. Ne girildiği yazar. Art arda girilenler 2 dakika içinde tek bildirimde toplanır, geri alınanlar gitmez.',
+      'Kayıt bildirimleri Biz sekmesinden kapatılabilir.',
+      'Sağ üstteki zil: bu telefona gelen bütün bildirimlerin listesi. Okunmamışlar işaretli.',
+    ],
+  },
   {
     v: '0.12.1',
     notify: true,

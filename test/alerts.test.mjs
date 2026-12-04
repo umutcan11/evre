@@ -97,3 +97,78 @@ test('doğurgan pencere başlangıcı sadece onaylı genişletilmiş paylaşımd
   assert.equal(symMsg('Ada', 'Kramp').body, 'Ada: bugün şiddetli kramp.');
   assert.equal(symMsg('', 'İştah artışı').body, 'Partnerin bugün şiddetli iştah artışı işaretledi.');
 });
+
+// ---------- 0.13.0: kayıt bildirimleri ve bildirim paneli ----------
+test('kayıt bildirimi metni: ne girildiği, gün adı, temizleme ve dönüş', async () => {
+  const { logMsg, logKey, periodMsg } = await import('../alerts.js');
+  const t = toDayNum('2026-12-04');
+  assert.equal(logMsg('Ada', t, t, { date: '2026-12-04', bleeding: 3, mucus: 3, sym: { kramp: 3, yorgunluk: 1 } }).body,
+    'Ada bugünün kaydını girdi: kanama orta, akıntı yumurta akı gibi, kramp şiddetli, yorgunluk hafif.');
+  assert.equal(logMsg('', t - 1, t, { date: '2026-12-03', sym: {} }).body, 'Partnerin dünün kaydını girdi: belirti yok.');
+  assert.equal(logMsg('Ada', t - 5, t, null).body, 'Ada 29 Kasım gününün kaydını temizledi.');
+  // Sıra farkı değişiklik sayılmaz, değer farkı sayılır
+  assert.equal(logKey({ date: 'x', sym: { a: 1, b: 2 } }), logKey({ sym: { b: 2, a: 1 }, date: 'y' }));
+  assert.notEqual(logKey({ mucus: 1 }), logKey({ mucus: 2 }));
+  assert.equal(logKey(null), '');
+  assert.equal(periodMsg('Ada', 'end', t - 4, t).body, 'Ada reglinin 4 Aralık günü bittiğini girdi.');
+  assert.equal(periodMsg('Ada', 'delete', t - 30).body, 'Ada 4 Kasım tarihli regl kaydını sildi.');
+});
+
+// Bellekte çalışan küçük bir IndexedDB: service worker'ın panel kaydı için yeterli kadarı
+function fakeIdb() {
+  const dbs = {};
+  const later = (f) => setTimeout(f, 0);
+  return {
+    dbs,
+    open(name) {
+      const req = {};
+      later(() => {
+        const fresh = !dbs[name];
+        if (fresh) dbs[name] = { stores: {} };
+        const raw = dbs[name];
+        const db = {
+          objectStoreNames: { contains: (s) => s in raw.stores },
+          createObjectStore: (s) => { raw.stores[s] = { rows: [], seq: 0 }; },
+          close() {},
+          transaction(s) {
+            const st = raw.stores[s];
+            const tx = {};
+            const done = () => later(() => tx.oncomplete && tx.oncomplete());
+            tx.objectStore = () => ({
+              add(v) { st.seq += 1; st.rows.push({ ...v, id: st.seq }); },
+              count() { const r = {}; later(() => { r.result = st.rows.length; r.onsuccess && r.onsuccess(); done(); }); return r; },
+              getAll() { const r = {}; later(() => { r.result = [...st.rows]; r.onsuccess && r.onsuccess(); }); return r; },
+            });
+            return tx;
+          },
+        };
+        req.result = db;
+        if (fresh && req.onupgradeneeded) req.onupgradeneeded();
+        req.onsuccess && req.onsuccess();
+      });
+      return req;
+    },
+  };
+}
+
+test('gösterilen her bildirim panele kaydediliyor: telefonun hazırladığı da, service worker’ın yazdığı da', async () => {
+  const shown = [];
+  const listeners = {};
+  const posted = [];
+  const idb = fakeIdb();
+  const ctx = {
+    self: { addEventListener: (t, f) => { listeners[t] = f; }, registration: { showNotification: async (title, o) => { shown.push({ title, body: o.body }); } }, navigator: {},
+      clients: { matchAll: async () => [{ postMessage: (m) => posted.push(m) }] } },
+    caches: {}, location: { origin: 'https://x' }, indexedDB: idb,
+    crypto: globalThis.crypto, TextEncoder, TextDecoder, atob, btoa, Uint8Array, JSON, String, Math, Date, Promise, Error, Set, setTimeout,
+  };
+  vm.createContext(ctx);
+  vm.runInContext(fs.readFileSync(new URL('../sw.js', import.meta.url), 'utf8'), ctx);
+  const fire = async (ev) => { let p; listeners.push({ ...ev, waitUntil: (x) => { p = x; } }); await p; };
+  await fire({ notification: { title: 'Evre güncellendi', body: 'Yeni sürüm', data: { kind: 'update' } } });
+  await fire({ data: { json: () => ({ kind: 'test' }) } });
+  const rows = idb.dbs['evre-inbox'].stores.items.rows;
+  assert.deepEqual(rows.map((r) => [r.title, r.body, r.kind]), [['Evre güncellendi', 'Yeni sürüm', 'update'], ['Evre', 'Bildirimler çalışıyor.', 'test']]);
+  assert.equal(posted.length, 2);
+  assert.equal(posted[0].type, 'inbox');
+});

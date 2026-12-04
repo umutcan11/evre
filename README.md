@@ -154,3 +154,11 @@ Simülasyon (40 sanal kadın, 12-29. döngüler, `standart`, 0.12.1'de düzeltil
 ## Yedek dosyası (0.12.0)
 
 İndirilen yedek dosyası şifresizdir. Paylaşım, widget ve partner kanallarının anahtarları bu dosyaya girmez. Bulut yedeği yedek koduyla şifrelendiği için anahtarları taşır. Anahtarsız bir dosya geri yüklenince bu cihazdaki paylaşım silinmez.
+
+## Kayıt bildirimleri ve bildirim paneli (0.13.0)
+
+- Paylaşım açıkken sahibin girdiği her gün kaydı (kanama, akıntı, belirti, temizleme) ve regl kaydı (bitiş, düzeltme, silme, geçmişe eklenen başlangıç) partnere bildirim olarak gider. Bugünkü ya da dünkü başlangıç için ayrı "regl başladı" bildirimi var.
+- Bildirim değişiklikten 2 dakika sonra gider. Bu sürede aynı güne yapılan dokunuşlar tek bildirimde toplanır. Kayıt ilk haline dönerse (geri alma) bildirim gitmez. Metin gönderilirken telefondaki güncel kayıttan yazılır ve paylaşım anahtarıyla şifrelenir.
+- Kayıt bildirimleri açıkken ayrı "şiddetli belirti" bildirimi gönderilmez, kayıt bildirimi onu da yazar. Sahibi Biz sekmesinden kapatabilir.
+- Sunucuya en fazla 12 uyarı gider, en yakın zamanlılar kalır.
+- Bildirimler paneli (zil, `#/bildirimler`): service worker gösterdiği her bildirimi ayrı bir veritabanına (`evre-inbox`, son 300) yazar. iOS'un hazırladığı bildirime dayalı push'lar da yazılır. Liste telefonda kalır, yedeğe girmez.

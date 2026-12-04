@@ -1,11 +1,11 @@
 import { predict, analyzeCycles, toDayNum, fromDayNum, todayNum, median, DAY_MS, DEFAULTS, MUCUS_LABELS, BLEEDING_LABELS, SYMPTOMS, SEVERITY_LABELS, symptomPatterns, symptomMap } from './core.js';
-import { db } from './db.js';
+import { db, inbox } from './db.js';
 import { VERSION, CHANGES, newer } from './changelog.js';
 import * as cloud from './cloud.js';
 import * as biz from './biz.js';
 import { API_BASE } from './config.js';
 import { DEFAULT_NOTIFY, pushSupported, isStandalone, serverReady, enablePush, updatePush, disablePush, markLogged, testPush, setAlerts, swVersion, pushLog } from './notify.js';
-import { planAlerts, sealAlert, newAlertKey, startedMsg, peakMsg, symMsg } from './alerts.js';
+import { planAlerts, sealAlert, newAlertKey, startedMsg, peakMsg, symMsg, logMsg, logKey, periodMsg } from './alerts.js';
 
 // ---------- durum ----------
 
@@ -93,6 +93,7 @@ const ICON = {
   alert: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M12 7v6M12 17h.01"></path></svg>',
   bugun: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="8"></circle><path d="M12 4a8 8 0 0 1 0 16a4 8 0 0 0 0-16z" fill="currentColor"></path></svg>',
   takvim: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="4" y="5" width="16" height="15" rx="3"></rect><path d="M4 10h16M9 3v4M15 3v4"></path></svg>',
+  zil: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15z"></path><path d="M10 20.5a2 2 0 0 0 4 0"></path></svg>',
   ayarlar: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"></path><circle cx="16" cy="7" r="2"></circle><circle cx="10" cy="17" r="2"></circle></svg>',
 };
 
@@ -104,6 +105,7 @@ async function load() {
   state.days = days;
   state.dayIdx = new Map(days.map((d) => [d.date, d]));
   state.settings = settings;
+  state.inbox = await inbox.list();
   if (settings.onboarded) scheduleBackup();
 }
 
@@ -349,7 +351,30 @@ function renderNav(route) {
     : `<div class="nav-inner">${item('', 'Bugün', ICON.bugun)}${item('takvim', 'Takvim', ICON.takvim)}${item('biz', 'Biz', ICON.biz, unread)}${item('ayarlar', 'Ayarlar', ICON.ayarlar)}</div>`;
 }
 
-const topBar = (today) => `<header class="top"><a class="brand" href="#/" aria-label="Evre, ana sayfa">${ICON.logo(30)}<span>evre</span></a><span class="date">${F.wd.format(d2(today))}</span></header>`;
+// Bildirimler paneli: telefona gelen her bildirim (service worker kaydeder). Okunmamışlar zilde nokta olarak görünür.
+const unreadInbox = () => (state.inbox || []).filter((x) => x.at > (state.settings.inboxSeen || 0)).length;
+const topBar = (today) => {
+  const n = unreadInbox();
+  return `<header class="top"><a class="brand" href="#/" aria-label="Evre, ana sayfa">${ICON.logo(30)}<span>evre</span></a><span class="top-r"><span class="date">${F.wd.format(d2(today))}</span><a class="bell" href="#/bildirimler" aria-label="Bildirimler${n ? `, ${n} yeni` : ''}">${ICON.zil}${n ? `<i class="ndot"></i>` : ''}</a></span></header>`;
+};
+
+function viewInbox(seen) {
+  const today = todayNum();
+  const items = state.inbox || [];
+  const hm = new Intl.DateTimeFormat('tr-TR', { hour: '2-digit', minute: '2-digit' });
+  const groups = [];
+  for (const x of items) {
+    const d = new Date(x.at);
+    const n = Math.floor(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / DAY_MS);
+    const head = n === today ? 'Bugün' : n === today - 1 ? 'Dün' : dm(n);
+    if (!groups.length || groups[groups.length - 1].head !== head) groups.push({ head, rows: [] });
+    groups[groups.length - 1].rows.push(`<a class="item inbox-row${x.at > seen ? ' new' : ''}" href="${esc(x.url && x.url.startsWith('./') ? x.url : './')}"><span class="t"><span>${esc(x.body)}</span><span class="xs muted">${hm.format(d)}</span></span></a>`);
+  }
+  const body = groups.length
+    ? groups.map((g) => `<section class="section"><h3>${g.head}</h3><div class="group">${g.rows.join('')}</div></section>`).join('')
+    : `<p class="small muted" style="padding:16px 4px">Henüz bildirim yok. Bu telefona gelen her bildirim burada listelenir${isPartner() ? ': regl, doğurgan günler, kayıtlar ve notlar' : ''}.</p>`;
+  return `${topBar(today)}<h2 class="inbox-h">Bildirimler</h2>${body}${items.length ? '<button class="btn link" data-act="inbox-clear">Listeyi temizle</button>' : ''}<p class="xs muted" style="padding:10px 6px">Liste bu telefonda tutulur, son 300 bildirim. Bu sürümden önce gelenler görünmez.</p>`;
+}
 
 // En olası gün geçti, regl başlamadı: koşullu olasılıkla güncellenmiş tahmin
 const pct = (x) => `%${Math.round(100 * x)}`;
@@ -1086,6 +1111,8 @@ const legacyShare = () => {
 };
 const oldPicksNarrow = (s) => !s.allAck && ((s.picks && Object.values(s.picks).some((v) => v === false)) || s.notifyPartner === false);
 const effectivePicks = () => (legacyShare() && oldPicksNarrow(state.settings.share) ? { ...DEFAULT_PICKS, ...state.settings.share.picks } : { ...DEFAULT_PICKS });
+// Her kayıtta partnere bildirim (0.13.0). Sahibi Biz sekmesinden kapatabilir.
+const entryPushOn = () => isSharing() && !legacyShare() && state.settings.share.entryPush !== false;
 const partnerAlertsOn = () => isSharing() && !(legacyShare() && oldPicksNarrow(state.settings.share) && state.settings.share.notifyPartner === false);
 
 function channelRef() {
@@ -1254,13 +1281,40 @@ let alertBusy = false;
 function addShareEvent(ev) {
   const sh = state.settings.share;
   if (!isSharing() || legacyShare()) return Promise.resolve();
+  const old = (sh.events || []).find((e) => e.key === ev.key);
+  // Henüz gitmemiş bir kayıt olayı varsa toplu bildirim olur: ilk önceki hal korunur, süre yeniden başlar
+  if (old && 'before' in old && Date.now() < old.at) ev = { ...ev, before: old.before };
   const events = (sh.events || []).filter((e) => e.key !== ev.key && Date.now() < e.at + 10 * 60000);
-  return saveSettings({ share: { ...sh, events: [...events, ev].slice(-6) } });
+  return saveSettings({ share: { ...sh, events: [...events, ev].slice(-8) } });
+}
+
+// Gün kaydı değişti: 2 dakika sonra partnere ne girildiği gider. Bu sürede başka dokunuşlar aynı bildirime eklenir.
+function entryEvent(iso, prevLog) {
+  if (!entryPushOn()) return Promise.resolve();
+  return addShareEvent({ key: `log:${iso}`, type: 'log', iso, before: logKey(prevLog), at: Date.now() + 2 * 60000 });
+}
+// Regl kaydı değişti (bugünkü/dünkü başlangıç hariç: onun "regl başladı" bildirimi ayrı)
+function periodEvent(what, start, end) {
+  if (!entryPushOn()) return Promise.resolve();
+  return addShareEvent({ key: `per:${what}:${start}`, type: 'period', what, start, end: end || null, at: Date.now() + 2 * 60000 });
 }
 
 function eventMsg(e, r, name) {
   if (e.type === 'peak') {
     return r.peak && r.peak.confirmed && r.peak.date === e.iso ? peakMsg(name, toDayNum(e.iso), r.peak.probable, r.current.ovulationHalf) : null;
+  }
+  if (e.type === 'log') {
+    const d = state.dayIdx.get(e.iso) || null;
+    // Geri alındıysa ya da aynı hale döndüyse gitmez
+    if (logKey(d) === e.before) return null;
+    return logMsg(name, toDayNum(e.iso), todayNum(), d);
+  }
+  if (e.type === 'period') {
+    const p = state.periods.find((x) => x.start === e.start);
+    if (e.what === 'delete') return p ? null : periodMsg(name, 'delete', toDayNum(e.start));
+    if (!p) return null;
+    if (e.what === 'end') return p.end === e.end ? periodMsg(name, 'end', toDayNum(e.start), toDayNum(e.end)) : null;
+    return periodMsg(name, e.what, toDayNum(e.start));
   }
   if (e.type === 'sym') {
     const d = state.dayIdx.get(e.iso);
@@ -1302,6 +1356,7 @@ async function syncAlerts(r) {
         if (msg) plan.partner.push({ at: e.at, msg });
       }
     }
+    plan.partner = plan.partner.sort((x, y) => x.at - y.at).slice(0, 12);
     if (n.enabled && n.id) {
       const h = await cloud.hashText(JSON.stringify(plan.own));
       if (h !== n.alertsHash) {
@@ -1422,6 +1477,7 @@ function viewBiz() {
       ${SHARE_PICKS.filter(([k]) => picks[k]).map(([, t, sub]) => `<div class="item"><span class="t"><span>${t}</span><span class="xs muted">${sub}</span></span><span class="badge ok">${ICON.check}</span></div>`).join('')}
       ${legacyShare() ? '' : `<div class="item"><span class="t"><span>Tüm geçmiş</span><span class="xs muted">Takvim, geçmiş döngüler, akıntı ve belirti kayıtları, belirti haritası</span></span><span class="badge ok">${ICON.check}</span></div>`}
       ${partnerAlertsOn() ? `<div class="item"><span class="t"><span>Bildirimler</span><span class="xs muted">Regl yaklaşınca, başlayınca ve gecikince${legacyShare() ? '' : ', doğurgan pencere başlayınca, yumurtlama doğrulanınca ve şiddetli bir belirti girince'} ${pnameMid} telefonundan haberdar olur.</span></span><span class="badge ok">${ICON.check}</span></div>` : ''}
+      ${legacyShare() ? '' : `<div class="item"><span class="t"><span>Kayıt bildirimleri</span><span class="xs muted">Bir gün kaydı ya da regl kaydı girdiğinde ${pnameMid} telefonuna 2 dakika sonra ne girdiğin yazar. Art arda girdiklerin tek bildirimde toplanır.</span></span><button class="switch" role="switch" aria-checked="${entryPushOn()}" data-act="entry-push" aria-label="Kayıt bildirimleri"><span></span></button></div>`}
     </div><p class="xs muted" style="padding:8px 6px 0">Görmesini istemediğin bir şey olursa paylaşımı kapatabilirsin. Kapatınca sunucudaki her şey silinir.</p></section>
     <section class="section"><h3>Adlar</h3><div class="group">
       <div class="item"><label class="t" for="b-me"><span>Adın</span><span class="xs muted">Bildirimlerde ve notlarda görünür.</span></label><input id="b-me" class="text-in" data-bset="myName" value="${esc(s.myName || '')}" maxlength="24"></div>
@@ -1549,7 +1605,7 @@ function viewPartnerSettings() {
 
 function route() {
   const h = location.hash.replace(/^#\/?/, '').split('?')[0];
-  return ['takvim', 'ayarlar', 'biz'].includes(h) ? h : '';
+  return ['takvim', 'ayarlar', 'biz', 'bildirimler'].includes(h) ? h : '';
 }
 
 function maybeWhatsNew() {
@@ -1571,7 +1627,14 @@ function render() {
   const r = runPrediction();
   const rt = route();
   renderNav(rt);
-  if (isPartner()) app.innerHTML = rt === 'biz' ? viewBiz() : rt === 'ayarlar' ? viewSettings(r) : rt === 'takvim' ? viewPartnerCalendar() : viewPartnerHome();
+  if (rt === 'bildirimler') {
+    // Açılınca hepsi okunmuş sayılır. Yeni olanlar bu açılışta işaretli kalır.
+    const seenBefore = state.settings.inboxSeen || 0;
+    const last = (state.inbox || [])[0];
+    if (last && last.at > seenBefore) { state.settings.inboxSeen = last.at; saveSettings({ inboxSeen: last.at }); }
+    app.innerHTML = viewInbox(seenBefore);
+    refreshInbox();
+  } else if (isPartner()) app.innerHTML = rt === 'biz' ? viewBiz() : rt === 'ayarlar' ? viewSettings(r) : rt === 'takvim' ? viewPartnerCalendar() : viewPartnerHome();
   else app.innerHTML = rt === 'takvim' ? viewCalendar(r) : rt === 'ayarlar' ? viewSettings(r) : rt === 'biz' ? viewBiz() : viewHome(r);
   if (rt === 'biz') markNotesSeen();
   if (isPartner() || isSharing()) { if (rt === 'biz' || rt === '' || (isPartner() && rt === 'takvim')) refreshBiz(); }
@@ -1599,7 +1662,7 @@ async function addStart(iso) {
   // Bugün ya da dün başladıysa partnere birkaç dakika sonra haber gider (geri alma süresi bırakılır)
   if (isSharing() && toDayNum(iso) >= todayNum() - 1) {
     await saveSettings({ share: { ...state.settings.share, startAlert: { iso, at: Date.now() + 3 * 60000 } } });
-  }
+  } else await periodEvent('start', iso);
   await load();
 }
 
@@ -1645,6 +1708,7 @@ async function onAct(el, ev) {
       const cur = { ...(prevLog || { date: iso }) };
       if (cur[field] === v) delete cur[field]; else cur[field] = v;
       await db.saveDay(cur);
+      await entryEvent(iso, prevLog);
       const label = field === 'mucus' ? 'Akıntı' : 'Kanama';
       toast(typeof cur[field] === 'number' ? `${label} kaydedildi.` : `${label} kaldırıldı.`, () => db.saveDay(prevLog || { date: iso }));
       await load();
@@ -1677,9 +1741,11 @@ async function onAct(el, ev) {
         const label = SYMPTOMS.find(([x]) => x === k)[1];
         msg = v ? `${label}: ${SEVERITY_LABELS[v].toLowerCase()}.` : `${label} kaldırıldı.`;
         // Bugün şiddetli işaretlendiyse partnere birkaç dakika sonra haber gider (fikir değişirse gitmez)
-        if (v === 3 && iso === fromDayNum(todayNum())) await addShareEvent({ key: `sym:${iso}:${k}`, type: 'sym', iso, k, at: Date.now() + 2 * 60000 });
+        // Kayıt bildirimi kapalıysa en azından şiddetli belirti haber verilir
+        if (!entryPushOn() && v === 3 && iso === fromDayNum(todayNum())) await addShareEvent({ key: `sym:${iso}:${k}`, type: 'sym', iso, k, at: Date.now() + 2 * 60000 });
       }
       await db.saveDay(cur);
+      await entryEvent(iso, prevLog);
       toast(msg, () => db.saveDay(prevLog || { date: iso }));
       await load();
       if (state.sheet && state.sheet.type === 'day') renderSheet();
@@ -1690,7 +1756,7 @@ async function onAct(el, ev) {
     case 'bleed-yes': await addStart(el.dataset.date); closeSheet(); render(); toast('Regl başlangıcı kaydedildi.', restorePeriod(null, el.dataset.date)); break;
     case 'clear-day': {
       const prevLog = state.dayIdx.get(el.dataset.date);
-      await db.saveDay({ date: el.dataset.date }); await load(); renderSheet(); render();
+      await db.saveDay({ date: el.dataset.date }); await entryEvent(el.dataset.date, prevLog); await load(); renderSheet(); render();
       toast('Günün kaydı temizlendi.', () => db.saveDay(prevLog));
       break;
     }
@@ -1710,6 +1776,7 @@ async function onAct(el, ev) {
       if (prev && prev.confirmed) next.confirmed = true;
       if (start !== oldStart) await db.deletePeriod(oldStart);
       await db.savePeriod(next);
+      if (start !== oldStart || (prev && prev.end) !== next.end) await periodEvent('edit', start);
       await load(); closeSheet(); render();
       toast('Regl kaydı güncellendi.', restorePeriod(prev, start));
       break;
@@ -1742,13 +1809,13 @@ async function onAct(el, ev) {
       const v = a === 'set-end' ? fromDayNum(Number(el.dataset.n)) : document.getElementById('sheet-date').value;
       if (!v || v < start || toDayNum(v) > today) { toast('Bitiş, başlangıçtan önce ya da gelecekte olamaz.'); return; }
       const p = state.periods.find((x) => x.start === start);
-      await db.savePeriod({ ...p, end: v }); await load(); closeSheet(); render(); toast('Regl bitişi kaydedildi.', restorePeriod(p, start)); break;
+      await db.savePeriod({ ...p, end: v }); await periodEvent('end', start, v); await load(); closeSheet(); render(); toast('Regl bitişi kaydedildi.', restorePeriod(p, start)); break;
     }
     case 'day': openSheet({ type: 'day', n: Number(el.dataset.n) }); break;
     case 'ask-delete': openSheet({ type: 'delete', start: el.dataset.start }); break;
     case 'do-delete': {
       const prev = state.periods.find((x) => x.start === el.dataset.start);
-      await db.deletePeriod(el.dataset.start); await load(); closeSheet(); render();
+      await db.deletePeriod(el.dataset.start); await periodEvent('delete', el.dataset.start); await load(); closeSheet(); render();
       toast('Regl kaydı silindi.', restorePeriod(prev, null));
       break;
     }
@@ -1758,6 +1825,11 @@ async function onAct(el, ev) {
       if (a === 'confirm') next.confirmed = true; else delete next.confirmed;
       await db.savePeriod(next); await load(); render(); break;
     }
+    case 'inbox-clear':
+      await inbox.clear(); state.inbox = []; render(); toast('Bildirim listesi temizlendi.'); break;
+    case 'entry-push':
+      await saveSettings({ share: { ...state.settings.share, entryPush: !entryPushOn() } });
+      render(); break;
     case 'month': {
       let { y, m } = state.calMonth; m += Number(el.dataset.d);
       if (m < 0) { m = 11; y--; } if (m > 11) { m = 0; y++; }
@@ -2043,6 +2115,16 @@ await load();
 render();
 checkInvite();
 resyncPush();
+
+// Uygulama açıkken bildirim gelirse panel ve zil hemen güncellensin
+async function refreshInbox() {
+  const list = await inbox.list();
+  const sig = (l) => `${l.length}:${l[0] ? l[0].id : ''}`;
+  if (sig(list) === sig(state.inbox || [])) return;
+  state.inbox = list;
+  if (!document.hidden) render();
+}
+if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', (e) => { if (e.data && e.data.type === 'inbox') refreshInbox(); });
 
 if ('serviceWorker' in navigator && location.protocol === 'https:') {
   // Yeni sürüm devreye girince sayfayı bir kez yenile. İlk kurulumda yenileme yapma.

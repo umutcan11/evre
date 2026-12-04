@@ -322,3 +322,13 @@ button.hist-row:focus-visible, .log-row:focus-visible { outline: 3px solid var(-
 .cyc-key { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 11.5px; color: var(--ikincil); padding: 8px 4px 0; }
 .cyc-key span { display: inline-flex; align-items: center; gap: 6px; }
 .cyc-key i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; }
+
+/* Bildirimler paneli (0.13.0) */
+.top-r { display: flex; align-items: center; gap: 6px; }
+.bell { position: relative; display: grid; place-items: center; width: 44px; height: 44px; margin-right: -10px; border-radius: 50%; color: var(--murekkep); text-decoration: none; }
+.bell .ndot { top: 9px; right: 10px; }
+.inbox-h { font-family: var(--display); font-size: 26px; letter-spacing: -0.03em; margin: 14px 2px 4px; }
+.inbox-row { text-decoration: none; color: inherit; }
+.inbox-row .t span:first-child { font-weight: 500; line-height: 1.35; }
+.inbox-row.new .t span:first-child { font-weight: 700; }
+.inbox-row.new { box-shadow: inset 3px 0 0 var(--kil); padding-left: 10px; }

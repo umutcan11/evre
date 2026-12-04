@@ -4,7 +4,7 @@
 //    Ne yazılacağına burada, telefondaki veriye bakarak karar verilir.
 // Yeni sürüm yayınlarken VERSION'ı artır.
 
-const VERSION = 'evre-v0.12.1';
+const VERSION = 'evre-v0.13.0';
 const APP_FILES = [
   './', './index.html', './styles.css', './app.js', './core.js', './db.js', './notify.js', './config.js', './changelog.js', './cloud.js', './biz.js', './seal.js', './alerts.js', './widget-template.js',
   './manifest.webmanifest', './icons/evre-180.png', './icons/evre-192.png', './icons/evre-512.png',
@@ -146,6 +146,28 @@ async function compose(data) {
   return { title: 'Evre', body };
 }
 
+// Gösterilen her bildirim "Bildirimler" paneli için kaydedilir (db.js inbox). En fazla 300, eskiler silinir.
+function recordInbox(m, d) {
+  return new Promise((resolve) => {
+    const req = indexedDB.open('evre-inbox', 1);
+    req.onupgradeneeded = () => { if (!req.result.objectStoreNames.contains('items')) req.result.createObjectStore('items', { keyPath: 'id', autoIncrement: true }); };
+    req.onerror = () => resolve();
+    req.onsuccess = () => {
+      const db = req.result;
+      const t = db.transaction('items', 'readwrite');
+      const st = t.objectStore('items');
+      st.add({ at: Date.now(), title: String(m.title || 'Evre').slice(0, 60), body: String(m.body || '').slice(0, 200), url: m.url || './', kind: (d && d.kind) || 'reminder', c: (d && d.c) || '' });
+      const cnt = st.count();
+      cnt.onsuccess = () => {
+        let extra = cnt.result - 300;
+        if (extra <= 0) return;
+        st.openCursor().onsuccess = (ev) => { const c = ev.target.result; if (c && extra-- > 0) { c.delete(); c.continue(); } };
+      };
+      t.oncomplete = () => { db.close(); resolve(); };
+      t.onerror = () => { db.close(); resolve(); };
+    };
+  }).then(() => self.clients.matchAll({ type: 'window' })).then((cs) => cs.forEach((c) => c.postMessage({ type: 'inbox' }))).catch(() => {});
+}
 // Bildirimi zenginleştirmek gerekiyor mu? Sadece telefondaki veriyle değişecek olanlar.
 const ENRICH = new Set(['reminder', 'alert', 'note', undefined]);
 
@@ -164,9 +186,11 @@ self.addEventListener('push', (e) => {
     e.waitUntil((async () => {
       const t = todayNum();
       updateBadge(await idbGet('settings', 'summary'), t);
-      if (!ENRICH.has(d.kind)) return;
-      const m = await compose(d);
-      if (m && m.body && m.body !== e.notification.body) await show(m);
+      const ready = { title: e.notification.title, body: e.notification.body, url: d.url };
+      if (!ENRICH.has(d.kind)) { await recordInbox(ready, d); return; }
+      let m = null;
+      try { m = await compose(d); } catch { m = null; }
+      if (m && m.body && m.body !== e.notification.body) { await show(m); await recordInbox(m, d); } else await recordInbox(ready, d);
     })().catch(() => {}));
     return;
   }
@@ -182,7 +206,7 @@ self.addEventListener('push', (e) => {
   e.waitUntil(
     compose(data)
       .catch(() => fallback)
-      .then((m) => show(m && m.body ? m : fallback)),
+      .then((m) => { const f = m && m.body ? m : fallback; return show(f).then(() => recordInbox(f, data)); }),
   );
 });
 
